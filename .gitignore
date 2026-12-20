@@ -1,0 +1,10 @@
+/target
+/.venv
+__pycache__/
+*.pyc
+*.pyd
+*.so
+/dist
+/bindings/python/dist
+.pytest_cache/
+*.pdb

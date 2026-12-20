@@ -1,0 +1,96 @@
+# Chrome 159 on Windows, captured from the real browser with ja4ke-capture on
+# 2026-12-21. TLS: same JA4 across 12 connections in 4 runs. HTTP/2 and headers:
+# full capture (page load + script fetch()).
+#
+# New compared with older Chrome:
+# - 0xca34 TLS Trust Anchor IDs: 28 root CA ids from Chrome's root store (same
+#   bytes in every run). The store updates on its own; recapture if it goes stale.
+# - ML-DSA (0x0904-0x0906) and GREASE in signature_algorithms.
+# - image/jxl in the navigation accept header.
+
+[meta]
+name = "chrome-159-windows"
+browser = "chrome"
+version = "159"
+platform = "windows"
+user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+verified = true
+notes = "TLS, HTTP/2 and headers captured from Chrome 159 with ja4ke-capture. navigate_order and fetch_order measured with headless Chrome 159.0.8154.112 on 2026-12-21 (same JA4, HTTP/2 and header order)."
+
+[tls]
+cipher_suites = [
+    0x0a0a, 0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030,
+    0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
+]
+extensions = [
+    0x0a0a, 0x000a, 0xfe0d, 0x0033, 0x002b, 0x000b, 0x002d, 0xff01,
+    0x0023, 0x0000, 0x000d, 0x0005, 0x0017, 0x001b, 0x0010, 0x44cd,
+    0xca34, 0x0012, 0x0a0a,
+]
+permute_extensions = true
+supported_groups = [0x0a0a, 0x11ec, 0x001d, 0x0017, 0x0018]
+key_share_groups = [0x0a0a, 0x11ec, 0x001d]
+signature_algorithms = [
+    0x0a0a, 0x0904, 0x0905, 0x0906, 0x0403, 0x0804, 0x0401, 0x0503,
+    0x0805, 0x0501, 0x0806, 0x0601,
+]
+supported_versions = [0x0a0a, 0x0304, 0x0303]
+alpn = ["h2", "http/1.1"]
+alps_protocols = ["h2"]
+ec_point_formats = [0x00]
+psk_key_exchange_modes = [0x01]
+cert_compression_algorithms = [0x0002]
+
+[tls.extension_data]
+"ca34" = "00b80582df1302010582df1302060582df13020d0582df13020e0582df13020f0582df1302120582df1302130582df13021408839a648c9b2d010708839a648c9b2d010808839a648c9b2d010908839a648c9b2d010a08839a648c9b2d010b08839a648c9b2d010c08839a648c9b2d010d08839a648c9b2d011208839a648c9b2d011304d679090104d679090404d679090504d679090604d679090704d679090804d679090a04d679090b04d679090c04d679090d04d679090f"
+
+[http2]
+# HEADER_TABLE_SIZE, ENABLE_PUSH, INITIAL_WINDOW_SIZE, MAX_HEADER_LIST_SIZE
+settings = [[1, 65536], [2, 0], [4, 6291456], [6, 262144]]
+window_update = 15663105
+pseudo_header_order = [":method", ":authority", ":scheme", ":path"]
+headers_priority = { weight = 256, depends_on = 0, exclusive = true }
+
+[headers]
+# Page load (typed URL). The session sets sec-fetch-site/referer per request.
+navigate = [
+    ["sec-ch-ua", '"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"'],
+    ["sec-ch-ua-mobile", "?0"],
+    ["sec-ch-ua-platform", '"Windows"'],
+    ["upgrade-insecure-requests", "1"],
+    ["user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"],
+    ["accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"],
+    ["sec-fetch-site", "none"],
+    ["sec-fetch-mode", "navigate"],
+    ["sec-fetch-user", "?1"],
+    ["sec-fetch-dest", "document"],
+    ["accept-encoding", "gzip, deflate, br, zstd"],
+    ["accept-language", "en-US,en;q=0.9"],
+    ["priority", "u=0, i"],
+]
+# Script fetch() to the same origin.
+fetch = [
+    ["sec-ch-ua-platform", '"Windows"'],
+    ["user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"],
+    ["sec-ch-ua", '"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"'],
+    ["sec-ch-ua-mobile", "?0"],
+    ["accept", "*/*"],
+    ["sec-fetch-site", "same-origin"],
+    ["sec-fetch-mode", "cors"],
+    ["sec-fetch-dest", "empty"],
+    ["accept-encoding", "gzip, deflate, br, zstd"],
+    ["accept-language", "en-US,en;q=0.9"],
+    ["priority", "u=1, i"],
+]
+navigate_order = [
+    "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "upgrade-insecure-requests",
+    "user-agent", "accept", "sec-fetch-site", "sec-fetch-mode",
+    "sec-fetch-dest", "referer", "accept-encoding", "accept-language",
+    "cookie", "priority",
+]
+fetch_order = [
+    "content-length", "sec-ch-ua-platform", "user-agent", "sec-ch-ua",
+    "content-type", "sec-ch-ua-mobile", "accept", "origin",
+    "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "referer",
+    "accept-encoding", "accept-language", "cookie", "priority",
+]

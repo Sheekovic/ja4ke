@@ -1,0 +1,122 @@
+# Builds ja4ke wheels for Linux (x86_64, aarch64), Windows (x64) and macOS
+# (arm64, x86_64), tests them (the Intel macOS wheel is built but not run), and
+# publishes to PyPI on a version tag (v0.1.0, ...).
+#
+# ubuntu-24.04-arm runners are free for public repositories.
+name: wheels
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: "2_28"
+          args: --release --out dist -m bindings/python/Cargo.toml
+          # The manylinux_2_28 image is AlmaLinux 8 with gcc-toolset; BoringSSL
+          # also needs CMake, and bindgen needs libclang.
+          before-script-linux: dnf install -y cmake clang clang-libs git perl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-linux-${{ matrix.target }}
+          path: dist
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/setup-nasm@v1
+      - uses: PyO3/maturin-action@v1
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        with:
+          target: x64
+          args: --release --out dist -m bindings/python/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-windows-x64
+          path: dist
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-14, target: aarch64 }
+          # Intel Macs: cross-compiled on the Apple Silicon runner.
+          - { runner: macos-14, target: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist -m bindings/python/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-macos-${{ matrix.target }}
+          path: dist
+
+  test:
+    needs: [linux, windows, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, wheel: wheel-linux-x86_64, python: "3.9" }
+          - { os: ubuntu-24.04, wheel: wheel-linux-x86_64, python: "3.13" }
+          - { os: ubuntu-24.04-arm, wheel: wheel-linux-aarch64, python: "3.12" }
+          - { os: windows-latest, wheel: wheel-windows-x64, python: "3.12" }
+          - { os: macos-14, wheel: wheel-macos-aarch64, python: "3.12" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.wheel }}
+          path: dist
+      - name: Install the wheel (no compiler needed)
+        shell: bash
+        run: python -m pip install --no-index --find-links dist ja4ke && python -m pip install pytest
+      - name: Test
+        shell: bash
+        env:
+          JA4KE_NETWORK: "1"
+        # Run from the tests folder so the installed wheel is used, not the source.
+        run: cd bindings/python/tests && python -m pytest -q
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # PyPI trusted publishing, no token stored in the repository
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -1,0 +1,95 @@
+diff --git a/include/openssl/ssl.h b/include/openssl/ssl.h
+index dd81949..c80c6f6 100644
+--- a/include/openssl/ssl.h
++++ b/include/openssl/ssl.h
+@@ -3446,6 +3446,15 @@ OPENSSL_EXPORT int SSL_has_application_settings(const SSL *ssl);
+ // codepoint. By default, the old codepoint is used.
+ OPENSSL_EXPORT void SSL_set_alps_use_new_codepoint(SSL *ssl, int use_new);
+ 
++// SSL_set_ja4ke_advertised_sigalgs (ja4ke patch) sets the signature algorithms
++// |ssl| advertises in its ClientHello, in order, without changing which ones it
++// accepts. The list may hold values this library cannot verify (such as
++// ML-DSA) and GREASE values, which are replaced per connection. An empty list
++// restores the default. Returns one on success and zero on error.
++OPENSSL_EXPORT int SSL_set_ja4ke_advertised_sigalgs(SSL *ssl,
++                                                    const uint16_t *sigalgs,
++                                                    size_t num_sigalgs);
++
+ 
+ // Certificate compression.
+ //
+diff --git a/ssl/extensions.cc b/ssl/extensions.cc
+index 1240cc6..5e472cd 100644
+--- a/ssl/extensions.cc
++++ b/ssl/extensions.cc
+@@ -313,7 +313,22 @@ static Span<const uint16_t> tls12_get_verify_sigalgs(const SSL_HANDSHAKE *hs) {
+   return hs->config->verify_sigalgs;
+ }
+ 
++static bool ja4ke_is_grease(uint16_t v) {
++  return (v & 0x0f0f) == 0x0a0a && (v >> 8) == (v & 0xff);
++}
++
+ bool tls12_add_verify_sigalgs(const SSL_HANDSHAKE *hs, CBB *out) {
++  if (!hs->ssl->server && !hs->config->ja4ke_advertised_sigalgs.empty()) {
++    for (uint16_t sigalg : hs->config->ja4ke_advertised_sigalgs) {
++      if (ja4ke_is_grease(sigalg)) {
++        sigalg = ssl_get_grease_value(hs, ssl_grease_sigalg);
++      }
++      if (!CBB_add_u16(out, sigalg)) {
++        return false;
++      }
++    }
++    return true;
++  }
+   for (uint16_t sigalg : tls12_get_verify_sigalgs(hs)) {
+     if (!CBB_add_u16(out, sigalg)) {
+       return false;
+diff --git a/ssl/internal.h b/ssl/internal.h
+index c80e565..fde9d48 100644
+--- a/ssl/internal.h
++++ b/ssl/internal.h
+@@ -1612,7 +1612,9 @@ enum ssl_grease_index_t {
+   ssl_grease_version,
+   ssl_grease_ticket_extension,
+   ssl_grease_ech_config_id,
+-  ssl_grease_last_index = ssl_grease_ech_config_id,
++  // ja4ke: GREASE value in the advertised signature_algorithms.
++  ssl_grease_sigalg,
++  ssl_grease_last_index = ssl_grease_sigalg,
+ };
+ 
+ enum tls12_server_hs_state_t {
+@@ -3344,6 +3346,12 @@ struct SSL_CONFIG {
+   // accepted from the peer in decreasing order of preference.
+   Array<uint16_t> verify_sigalgs;
+ 
++  // ja4ke_advertised_sigalgs, if not empty, replaces |verify_sigalgs| in the
++  // ClientHello's signature_algorithms extension only. Peer signatures are
++  // still checked against |verify_sigalgs|. GREASE values in it are replaced by
++  // a fresh GREASE value per connection.
++  Array<uint16_t> ja4ke_advertised_sigalgs;
++
+   // srtp_profiles is the list of configured SRTP protection profiles for
+   // DTLS-SRTP.
+   UniquePtr<STACK_OF(SRTP_PROTECTION_PROFILE)> srtp_profiles;
+diff --git a/ssl/ssl_lib.cc b/ssl/ssl_lib.cc
+index 117b9c9..c3cc55b 100644
+--- a/ssl/ssl_lib.cc
++++ b/ssl/ssl_lib.cc
+@@ -2459,6 +2459,15 @@ void SSL_set_alps_use_new_codepoint(SSL *ssl, int use_new) {
+   ssl->config->alps_use_new_codepoint = !!use_new;
+ }
+ 
++int SSL_set_ja4ke_advertised_sigalgs(SSL *ssl, const uint16_t *sigalgs,
++                                     size_t num_sigalgs) {
++  if (!ssl->config) {
++    return 0;
++  }
++  return ssl->config->ja4ke_advertised_sigalgs.CopyFrom(
++      Span(sigalgs, num_sigalgs));
++}
++
+ int SSL_CTX_add_cert_compression_alg(SSL_CTX *ctx, uint16_t alg_id,
+                                      ssl_cert_compression_func_t compress,
+                                      ssl_cert_decompression_func_t decompress) {

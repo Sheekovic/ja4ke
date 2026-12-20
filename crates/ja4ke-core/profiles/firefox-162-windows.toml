@@ -1,0 +1,76 @@
+[meta]
+name = "firefox-162-windows"
+browser = "firefox"
+version = "162"
+platform = "windows"
+user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0"
+verified = true
+notes = "Firefox 162.0.1 on Windows 11, captured with ja4ke-capture (headless, fresh profile, 2026-12-21). Extension order checked fixed over 3 connections."
+
+[tls]
+cipher_suites = [
+    0x1301, 0x1303, 0x1302, 0xc02b, 0xc02f, 0xcca9, 0xcca8, 0xc02c,
+    0xc030, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
+]
+extensions = [
+    0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005,
+    0x0022, 0x0012, 0x0033, 0x002b, 0x000d, 0x002d, 0x001c, 0x001b,
+    0xfe0d,
+]
+permute_extensions = false
+supported_groups = [0x11ec, 0x001d, 0x0017, 0x0018, 0x0019]
+key_share_groups = [0x11ec, 0x001d, 0x0017]
+signature_algorithms = [
+    0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501,
+    0x0601, 0x0203, 0x0201,
+]
+supported_versions = [0x0304, 0x0303]
+alpn = ["h2", "http/1.1"]
+alps_protocols = []
+ec_point_formats = [0x00]
+psk_key_exchange_modes = [0x01]
+cert_compression_algorithms = [0x0001, 0x0002, 0x0003]
+delegated_credentials = [0x0403, 0x0503, 0x0603, 0x0203]
+record_size_limit = 16385
+
+[http2]
+settings = [[1, 65536], [2, 0], [4, 131072], [5, 16384]]
+window_update = 12517377
+pseudo_header_order = [":method", ":path", ":authority", ":scheme"]
+headers_priority = { weight = 42, depends_on = 0, exclusive = false }
+
+[headers]
+navigate = [
+    ["user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0"],
+    ["accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"],
+    ["accept-language", "en-US,en;q=0.9"],
+    ["accept-encoding", "gzip, deflate, br, zstd"],
+    ["upgrade-insecure-requests", "1"],
+    ["sec-fetch-dest", "document"],
+    ["sec-fetch-mode", "navigate"],
+    ["sec-fetch-site", "none"],
+    ["sec-fetch-user", "?1"],
+    ["priority", "u=0, i"],
+    ["te", "trailers"],
+]
+fetch = [
+    ["user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0"],
+    ["accept", "*/*"],
+    ["accept-language", "en-US,en;q=0.9"],
+    ["accept-encoding", "gzip, deflate, br, zstd"],
+    ["sec-fetch-dest", "empty"],
+    ["sec-fetch-mode", "cors"],
+    ["sec-fetch-site", "same-origin"],
+    ["te", "trailers"],
+]
+navigate_order = [
+    "user-agent", "accept", "accept-language", "accept-encoding",
+    "referer", "cookie", "upgrade-insecure-requests", "sec-fetch-dest",
+    "sec-fetch-mode", "sec-fetch-site", "priority", "te",
+]
+fetch_order = [
+    "user-agent", "accept", "accept-language", "accept-encoding",
+    "referer", "content-type", "content-length", "origin",
+    "cookie", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site",
+    "te",
+]

@@ -1,0 +1,18 @@
+[package]
+name = "ja4ke-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "_ja4ke"
+crate-type = ["cdylib"]
+
+[dependencies]
+ja4ke-core.workspace = true
+pyo3.workspace = true
+ja4ke-client = { path = "../../crates/ja4ke-client" }
+pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }

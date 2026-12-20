@@ -1,0 +1,32 @@
+[package]
+name = "ja4ke-client"
+description = "HTTP client whose TLS, HTTP/2 and headers follow a ja4ke browser profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ja4ke-core.workspace = true
+thiserror.workspace = true
+# BoringSSL. btls-sys is patched (see [patch.crates-io] in the workspace).
+btls = "0.5.6"
+btls-sys = "0.5.6"
+foreign-types = "0.5"
+brotli-decompressor = "6.4"
+webpki-root-certs = "1.0"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
+tokio-btls = "0.5.6"
+http = "1"
+http2 = { version = "0.5", features = ["unstable"] }
+bytes = "1"
+httparse = "1"
+url = "2"
+flate2 = "1"
+zstd = "0.14"
+base64 = "0.23"
+cookie_store = { version = "0.22", features = ["serde_json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

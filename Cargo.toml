@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = ["crates/ja4ke-core", "crates/ja4ke-capture", "crates/ja4ke-client", "bindings/python"]
+# The Python extension is built with maturin, so plain `cargo build` / `cargo test`
+# only touches the pure-Rust crates.
+default-members = ["crates/ja4ke-core", "crates/ja4ke-capture"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Sheekovic/ja4ke"
+
+[workspace.dependencies]
+ja4ke-core = { path = "crates/ja4ke-core" }
+serde = { version = "1.0", features = ["derive"] }
+toml = "1.2"
+sha2 = "0.11"
+thiserror = "2.0"
+clap = { version = "4.6", features = ["derive"] }
+pyo3 = { version = "0.30", features = ["abi3-py39"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = "0.14"
+hpack = "0.3"
+
+# BoringSSL with the ja4ke patch (vendor/btls-sys/patches/ja4ke.patch), which lets
+# the ClientHello advertise ML-DSA and GREASE signature algorithms like Chrome 159.
+[patch.crates-io]
+btls-sys = { path = "vendor/btls-sys" }

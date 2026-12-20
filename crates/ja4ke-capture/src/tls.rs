@@ -1,0 +1,85 @@
+//! TLS server side of the capture: a throwaway self-signed certificate for
+//! localhost, and a stream that replays the ClientHello bytes already read.
+
+use std::error::Error;
+use std::io::{self, Cursor, Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use sha2::{Digest, Sha256};
+
+pub type TlsStream = StreamOwned<ServerConnection, Prefixed>;
+
+/// Server config with a new self-signed certificate for `localhost` and `host`,
+/// offering h2. Also returns the certificate's SHA-256 fingerprint
+/// (`AB:CD:...`), which the browser's certificate warning lets you check.
+pub fn server_config(host: &str) -> Result<(Arc<ServerConfig>, String), Box<dyn Error>> {
+    let mut names = vec!["localhost".to_string()];
+    if host != "localhost" {
+        names.push(host.to_string());
+    }
+    let certified = rcgen::generate_simple_self_signed(names)?;
+    let cert: CertificateDer<'static> = certified.cert.der().clone();
+    let fingerprint = Sha256::digest(cert.as_ref())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
+
+    // ring has no ML-KEM, so the browser falls back to X25519 here. That does not
+    // matter: its ClientHello was already read, unchanged, before the handshake.
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)?;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok((Arc::new(config), fingerprint))
+}
+
+/// A TCP stream whose first bytes (the ClientHello) were already read off the
+/// socket; reading replays them before the rest.
+pub struct Prefixed {
+    prefix: Cursor<Vec<u8>>,
+    inner: TcpStream,
+}
+
+impl Read for Prefixed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if (self.prefix.position() as usize) < self.prefix.get_ref().len() {
+            self.prefix.read(buf)
+        } else {
+            self.inner.read(buf)
+        }
+    }
+}
+
+impl Write for Prefixed {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Finishes the TLS handshake. Returns the stream and the negotiated ALPN protocol.
+pub fn accept(
+    config: Arc<ServerConfig>,
+    already_read: Vec<u8>,
+    stream: TcpStream,
+) -> io::Result<(TlsStream, Option<Vec<u8>>)> {
+    let conn = ServerConnection::new(config).map_err(io::Error::other)?;
+    let sock = Prefixed { prefix: Cursor::new(already_read), inner: stream };
+    let mut tls = StreamOwned::new(conn, sock);
+    while tls.conn.is_handshaking() {
+        tls.conn.complete_io(&mut tls.sock)?;
+    }
+    let alpn = tls.conn.alpn_protocol().map(<[u8]>::to_vec);
+    Ok((tls, alpn))
+}

@@ -1,0 +1,4 @@
+*.sh text eol=lf
+*.patch text eol=lf
+# BoringSSL and its patches: LF everywhere, as upstream, so the patches apply on every OS.
+vendor/btls-sys/** text=auto eol=lf

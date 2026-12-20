@@ -1,0 +1,16 @@
+[package]
+name = "ja4ke-capture"
+description = "Capture a real browser's TLS ClientHello and turn it into a ja4ke profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ja4ke-core.workspace = true
+clap.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
+hpack.workspace = true
+sha2.workspace = true
