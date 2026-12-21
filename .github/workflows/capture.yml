@@ -67,8 +67,12 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           img="system-images;android-36;google_apis;x86_64"
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
+          # avdmanager and the emulator must agree on where the AVD lives.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           yes | "$sdk/sdkmanager" --install "$img" emulator platform-tools > /dev/null
           echo no | "$sdk/avdmanager" create avd -n ja4ke -k "$img" --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           ls -l /dev/kvm
