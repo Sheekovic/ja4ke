@@ -485,59 +485,78 @@ def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str
         config.write_text(json.dumps({"args": ["-profile", "/data/local/tmp/ja4ke-profile"], "prefs": prefs}))
         adb("push", str(config), f"/data/local/tmp/{package}-geckoview-config.yaml")
         adb("shell", "chmod", "644", f"/data/local/tmp/{package}-geckoview-config.yaml")
-    if browser == "chrome" and log is not None:
-        # Chrome's new tab page; tap its address bar, type the address, Enter.
+    if browser in ("chrome", "samsung") and log is not None:
+        # The browser's start page; tap its address bar, type the address,
+        # Enter: a typed navigation, as a user's (a link from another app, an
+        # intent, is a cross-site one).
         adb("shell", "am", "start", "-a", "android.intent.action.MAIN", "-c",
             "android.intent.category.LAUNCHER", package)
-        for _ in range(8):
+        box = None
+        for _ in range(10):
             time.sleep(5)
-            box = android_find(("url_bar", "search_box_text", "search_box"))
+            box = android_address_bar(package)
             if box:
                 break
-            # A first-run dialog (notifications, say) in the way: "No thanks".
-            no = android_find(("negative_button",))
-            if no:
-                adb("shell", "input", "tap", str(no[0]), str(no[1]))
+            android_dismiss()  # a first-run prompt in the way
         if box:
             adb("shell", "input", "tap", str(box[0]), str(box[1]))
             time.sleep(2)
             adb("shell", "input", "text", url, check=False)
             adb("shell", "input", "keyevent", "KEYCODE_ENTER", check=False)
-            if wait_for(log, r"captured the page load", 25):
-                return
+            for _ in range(6):
+                if wait_for(log, r"captured the page load", 5):
+                    return
+                android_dismiss()
         print("could not type the address (on screen: "
               f"{android_screen_summary()}); opening it through an intent instead", flush=True)
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url, package)
     if browser == "samsung" and log is not None:
-        # Prompts on its first start (notifications and the like): "Not now".
         for _ in range(12):
             if wait_for(log, r"captured the page load", 5):
                 return
-            screen = android_screen()
-            for text in ("Not now", "No thanks", "Skip", "Later", "Deny", "Don’t allow", "Don't allow"):
-                m = re.search(rf'text="{re.escape(text)}"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen)
-                if m:
-                    x1, y1, x2, y2 = map(int, m.groups())
-                    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
-                    break
+            android_dismiss()
         print(f"samsung: the page did not load (on screen: {android_screen_summary()})", flush=True)
-
 
 def android_screen() -> str:
     adb("shell", "uiautomator", "dump", "/data/local/tmp/ui.xml", check=False)
     return adb("shell", "cat", "/data/local/tmp/ui.xml", check=False)
 
 
-def android_find(ids: tuple[str, ...]) -> tuple[int, int] | None:
-    """The centre of the first on-screen Chrome view with one of these ids."""
-    screen = android_screen()
-    for want in ids:
-        m = re.search(rf'resource-id="com\.android\.chrome:id/{want}"[^>]*?'
-                      r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen)
-        if m:
-            x1, y1, x2, y2 = map(int, m.groups())
-            return (x1 + x2) // 2, (y1 + y2) // 2
+NODE = re.compile(r'<node [^>]*?text="([^"]*)" resource-id="([^"]*)" class="([^"]*)"[^>]*?'
+                  r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
+
+
+def android_nodes() -> list[tuple[str, str, str, tuple[int, int]]]:
+    """(text, resource id, class, centre) of every view on screen."""
+    return [(t, rid, cls, ((int(a) + int(c)) // 2, (int(b) + int(d)) // 2))
+            for t, rid, cls, a, b, c, d in NODE.findall(android_screen())]
+
+
+def android_address_bar(package: str) -> tuple[int, int] | None:
+    """The centre of the browser's address bar or start-page search box."""
+    nodes = android_nodes()
+    for want in ("url_bar", "location_bar_edit_text", "search_box_text", "search_box"):
+        for _, rid, _, xy in nodes:
+            if rid == f"{package}:id/{want}":
+                return xy
+    for _, rid, _, xy in nodes:
+        if rid.startswith(f"{package}:id/") and re.search(r"url|location|address", rid):
+            return xy
+    for _, rid, cls, xy in nodes:
+        if cls == "android.widget.EditText":
+            return xy
     return None
+
+
+DISMISS = ("Not now", "No thanks", "Skip", "Later", "Deny", "Don’t allow", "Don't allow")
+
+
+def android_dismiss() -> None:
+    """Tap away a prompt ("No thanks", "Not now"...) if one is on screen."""
+    for text, rid, _, xy in android_nodes():
+        if text in DISMISS or rid.endswith(":id/negative_button"):
+            adb("shell", "input", "tap", str(xy[0]), str(xy[1]))
+            return
 
 
 def android_screen_summary() -> str:
