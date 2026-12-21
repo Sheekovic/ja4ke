@@ -124,6 +124,7 @@ scid_len = 0
 initial_size = 1250
 chaos_protection = true
 permute_transport_parameters = true
+google_initial_rtt = true
 transport_parameters = [
     { id = 0x0001, int = 30000 }, # max_idle_timeout
     { id = 0x0003, int = 1472 }, # max_udp_payload_size

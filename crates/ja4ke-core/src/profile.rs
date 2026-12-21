@@ -49,6 +49,11 @@ pub struct QuicProfile {
     pub version: u32,
     /// Length of the client's first Destination Connection ID (Chrome: 8).
     pub dcid_len: u8,
+    /// The first Destination Connection ID is 8 to 20 bytes long, mostly 8,
+    /// as Firefox (neqo) picks it: `max(8, 5 + (b & b >> 4))` for a random
+    /// byte b. `dcid_len` is then the shortest.
+    #[serde(default)]
+    pub random_dcid_len: bool,
     /// Length of the client's Source Connection ID (Chrome: 0).
     #[serde(default)]
     pub scid_len: u8,
@@ -59,9 +64,29 @@ pub struct QuicProfile {
     /// order, with PING and PADDING between them (Chrome).
     #[serde(default)]
     pub chaos_protection: bool,
+    /// The ClientHello is split in the middle of the server name: the part
+    /// after the split goes first, then the part before it (Firefox's "SNI
+    /// slicing").
+    #[serde(default)]
+    pub sni_slicing: bool,
+    /// Initial datagrams are padded with zero bytes after the packets
+    /// (Firefox) rather than with PADDING frames inside them (Chrome).
+    #[serde(default)]
+    pub zero_padding: bool,
+    /// `version_information` keeps its versions in the captured order, with
+    /// a fresh GREASE version in place of the captured one (Firefox). By
+    /// default the chosen version and a GREASE version come in random order
+    /// (Chrome).
+    #[serde(default)]
+    pub fixed_version_order: bool,
     /// The transport parameters come in a new random order every connection.
     #[serde(default)]
     pub permute_transport_parameters: bool,
+    /// Once a server's round-trip time is known (from an earlier QUIC
+    /// connection), later connections send it as `google_initial_rtt`
+    /// (0x3127, microseconds), as Chrome does.
+    #[serde(default)]
+    pub google_initial_rtt: bool,
     /// The transport parameters, in order when not permuted.
     pub transport_parameters: Vec<TransportParameter>,
     /// The ClientHello sent inside QUIC; it differs from the TCP one.
@@ -74,8 +99,10 @@ fn quic_v1() -> u32 {
     1
 }
 
-/// One QUIC transport parameter. GREASE (any id 31 * N + 27) gets a random
-/// id, length and value on each connection; `initial_source_connection_id`
+/// One QUIC transport parameter. GREASE (an id 31 * N + 27 with no value)
+/// gets a random id, length and value on each connection (a reserved id with
+/// a value is sent as it is: Firefox's `min_ack_delay`, 0xff02de1a, has that
+/// form); `initial_source_connection_id`
 /// (0x0f) and `version_information` (0x11) are made per connection too.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,9 +117,14 @@ pub struct TransportParameter {
 }
 
 impl TransportParameter {
+    /// A random GREASE parameter on each connection.
+    pub fn is_grease(&self) -> bool {
+        crate::quic::is_reserved(self.id) && self.int.is_none() && self.hex.is_none()
+    }
+
     pub fn describe(&self) -> String {
         let name = crate::quic::transport_parameter_name(self.id);
-        if crate::quic::is_reserved(self.id) {
+        if self.is_grease() {
             return "GREASE".into();
         }
         match (self.int, &self.hex) {
@@ -105,7 +137,7 @@ impl TransportParameter {
 }
 
 /// The browser's HTTP/3 layer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Http3Profile {
     /// SETTINGS in order; a reserved id (0x1f * N + 0x21) stands for a
@@ -115,12 +147,55 @@ pub struct Http3Profile {
     /// A GREASE frame on the control stream after SETTINGS (Chrome).
     #[serde(default)]
     pub grease_frame: bool,
+    /// Bits of the random N in a GREASE frame's type 0x1f * N + 0x21
+    /// (Chrome: 32; Firefox: 57).
+    #[serde(default = "grease_n_bits")]
+    pub grease_frame_n_bits: u8,
+    /// A GREASE frame carries 0 to this many random bytes (Chrome: 3;
+    /// Firefox: 7).
+    #[serde(default = "grease_max_len")]
+    pub grease_frame_max_len: u8,
     /// A PRIORITY_UPDATE frame on the control stream for every request,
     /// carrying its `priority` header (Chrome).
     #[serde(default)]
     pub priority_update: bool,
+    /// The PRIORITY_UPDATE value without spaces (`u=0,i`), as Firefox
+    /// writes it; Chrome copies the header (`u=0, i`).
+    #[serde(default)]
+    pub compact_priority_update: bool,
+    /// An `alt-used` header naming the server, sent when HTTP/3 came from an
+    /// `Alt-Svc` announcement (Firefox).
+    #[serde(default)]
+    pub alt_used: bool,
+    /// Headers of the profile not sent over HTTP/3 (Firefox: `te`).
+    #[serde(default)]
+    pub drop_headers: Vec<String>,
     #[serde(default)]
     pub pseudo_header_order: Vec<String>,
+}
+
+fn grease_n_bits() -> u8 {
+    32
+}
+
+fn grease_max_len() -> u8 {
+    3
+}
+
+impl Default for Http3Profile {
+    fn default() -> Self {
+        Self {
+            settings: Vec::new(),
+            grease_frame: false,
+            grease_frame_n_bits: grease_n_bits(),
+            grease_frame_max_len: grease_max_len(),
+            priority_update: false,
+            compact_priority_update: false,
+            alt_used: false,
+            drop_headers: Vec::new(),
+            pseudo_header_order: Vec::new(),
+        }
+    }
 }
 
 /// How the browser opens a WebSocket (measured with `ja4ke-capture`).
@@ -173,6 +248,10 @@ pub struct TlsProfile {
     /// The browser shuffles extension order on every connection (Chrome 110+).
     #[serde(default)]
     pub permute_extensions: bool,
+    /// When shuffling, these stay last, in this order (Firefox inside QUIC:
+    /// `quic_transport_parameters` then `encrypted_client_hello`).
+    #[serde(default)]
+    pub permute_keep_last: Vec<u16>,
     #[serde(default)]
     pub supported_groups: Vec<u16>,
     #[serde(default)]
@@ -344,7 +423,15 @@ impl Profile {
                     if q.permute_transport_parameters {
                         params.sort();
                     }
-                    format!("{:?}", (q.version, q.dcid_len, q.scid_len, q.initial_size, q.chaos_protection, q.permute_transport_parameters, params))
+                    format!(
+                        "{:?}",
+                        (
+                            (q.version, q.dcid_len, q.random_dcid_len, q.scid_len, q.initial_size),
+                            (q.chaos_protection, q.sni_slicing, q.zero_padding, q.fixed_version_order),
+                            (q.permute_transport_parameters, q.google_initial_rtt),
+                            params,
+                        )
+                    )
                 };
                 push_diff(&mut out, "quic", summary(x), summary(y));
                 push_diff(&mut out, "quic.http3", format!("{:?}", x.http3), format!("{:?}", y.http3));
@@ -409,6 +496,7 @@ impl Profile {
             cipher_suites: grease::normalize(&hello.cipher_suites),
             extensions: grease::normalize(&hello.extension_ids()),
             permute_extensions,
+            permute_keep_last: Vec::new(),
             supported_groups: grease::normalize(&hello.supported_groups()),
             key_share_groups: grease::normalize(&hello.key_share_groups()),
             signature_algorithms: grease::normalize(&hello.signature_algorithms()),
@@ -607,10 +695,23 @@ impl Profile {
             out.push_str("\n[quic]\n");
             let _ = writeln!(out, "version = {}", q.version);
             let _ = writeln!(out, "dcid_len = {}", q.dcid_len);
+            if q.random_dcid_len {
+                let _ = writeln!(out, "random_dcid_len = true");
+            }
             let _ = writeln!(out, "scid_len = {}", q.scid_len);
             let _ = writeln!(out, "initial_size = {}", q.initial_size);
             let _ = writeln!(out, "chaos_protection = {}", q.chaos_protection);
+            if q.sni_slicing {
+                let _ = writeln!(out, "sni_slicing = true");
+            }
+            if q.zero_padding {
+                let _ = writeln!(out, "zero_padding = true");
+            }
+            if q.fixed_version_order {
+                let _ = writeln!(out, "fixed_version_order = true");
+            }
             let _ = writeln!(out, "permute_transport_parameters = {}", q.permute_transport_parameters);
+            let _ = writeln!(out, "google_initial_rtt = {}", q.google_initial_rtt);
             out.push_str("transport_parameters = [\n");
             for p in &q.transport_parameters {
                 let value = match (p.int, &p.hex) {
@@ -627,7 +728,21 @@ impl Profile {
             let settings: Vec<String> = h.settings.iter().map(|(id, v)| format!("[0x{id:x}, {v}]")).collect();
             let _ = writeln!(out, "settings = [{}]", settings.join(", "));
             let _ = writeln!(out, "grease_frame = {}", h.grease_frame);
+            let d = Http3Profile::default();
+            if h.grease_frame_n_bits != d.grease_frame_n_bits || h.grease_frame_max_len != d.grease_frame_max_len {
+                let _ = writeln!(out, "grease_frame_n_bits = {}", h.grease_frame_n_bits);
+                let _ = writeln!(out, "grease_frame_max_len = {}", h.grease_frame_max_len);
+            }
             let _ = writeln!(out, "priority_update = {}", h.priority_update);
+            if h.compact_priority_update {
+                let _ = writeln!(out, "compact_priority_update = true");
+            }
+            if h.alt_used {
+                let _ = writeln!(out, "alt_used = true");
+            }
+            if !h.drop_headers.is_empty() {
+                kv_strs(&mut out, "drop_headers", &h.drop_headers);
+            }
             kv_strs(&mut out, "pseudo_header_order", &h.pseudo_header_order);
         }
         out
@@ -652,6 +767,7 @@ fn diff_tls(p: &str, a: &TlsProfile, b: &TlsProfile, out: &mut Vec<String>) {
     let hex = hex_list_stripped;
     cmp(&format!("{p}.cipher_suites"), hex(&a.cipher_suites), hex(&b.cipher_suites));
     cmp(&format!("{p}.permute_extensions"), a.permute_extensions.to_string(), b.permute_extensions.to_string());
+    cmp(&format!("{p}.permute_keep_last"), format!("{:04x?}", a.permute_keep_last), format!("{:04x?}", b.permute_keep_last));
     if a.permute_extensions && b.permute_extensions {
         let sorted = |v: &[u16]| {
             let mut v = crate::grease::strip(v);
@@ -694,6 +810,9 @@ fn write_tls(out: &mut String, section: &str, t: &TlsProfile) {
     kv_hex16(out, "cipher_suites", &t.cipher_suites);
     kv_hex16(out, "extensions", &t.extensions);
     let _ = writeln!(out, "permute_extensions = {}", t.permute_extensions);
+    if !t.permute_keep_last.is_empty() {
+        kv_hex16(out, "permute_keep_last", &t.permute_keep_last);
+    }
     kv_hex16(out, "supported_groups", &t.supported_groups);
     kv_hex16(out, "key_share_groups", &t.key_share_groups);
     kv_hex16(out, "signature_algorithms", &t.signature_algorithms);

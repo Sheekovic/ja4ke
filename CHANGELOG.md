@@ -9,9 +9,10 @@
 | `chrome-159-windows` | `t13d1517h2_8daaf6152771_cb7bf5808d99` | `q13d0312h3_55b375c5d22e_178839b6cec1` |
 | `edge-159-windows` (new) | `t13d1516h2_8daaf6152771_806a8c22fdea` | `q13d0311h3_55b375c5d22e_653d80c3fe9d` |
 | `brave-159-windows` (new) | `t13d1516h2_8daaf6152771_806a8c22fdea` | `q13d0311h3_55b375c5d22e_653d80c3fe9d` |
+| `firefox-162-windows` | `t13d1517h2_8daaf6152771_3cbfd9057e0d` | `q13d0315h3_55b375c5d22e_dc5437974b47` |
 
-Chrome, Edge and Brave gained a measured `[quic]` section; Chrome, Edge, Brave
-and Firefox their measured WebSocket handshake.
+Chrome, Edge, Brave and Firefox gained a measured `[quic]` section, and their
+measured WebSocket handshake.
 
 ### HTTP
 
@@ -21,6 +22,22 @@ and Firefox their measured WebSocket handshake.
   GREASE frame, `PRIORITY_UPDATE` and QPACK headers. `http3="auto"` (default:
   after `Alt-Svc`, in the background, like Chrome), `"always"` or `"off"`.
   Never through a proxy; a failed origin falls back to TCP for 5 minutes.
+- **QUIC 0-RTT** on resumed connections, as Chrome sends it: the control
+  stream and GET/HEAD requests go out as early data (POST waits for the
+  handshake), with `google_initial_rtt` set from the previous connection's
+  RTT. A refused 0-RTT request is resent; one whose handshake never completes
+  goes over TCP. Checked against Google, Cloudflare and Facebook, and against
+  Chrome's own resumed connection (same JA4).
+- **Firefox over HTTP/3**, with neqo's QUIC layer: SNI slicing of the first
+  Initial packet, zero-byte datagram padding, a random-length destination
+  connection ID, neqo's transport parameters (`min_ack_delay`,
+  `version_information` with QUIC v2), the TLS 1.2 extensions Firefox keeps in
+  its QUIC hello and its fixed last extensions, Firefox's SETTINGS, compact
+  `PRIORITY_UPDATE`, `alt-used` and pseudo-header order. Same JA4 as Firefox,
+  fresh and resumed. `scripts/capture.py firefox --quic` captures it.
+- Auto mode reopens a dropped HTTP/3 connection and waits up to 250 ms for it
+  before using TCP.
+- TLS sessions for IP-address hosts (no SNI) are now saved and resumed too.
 - Intermediate certificates seen in verified chains are kept to build later
   chains, as Chrome does (some servers send only the leaf once Trust Anchor
   IDs are offered).
@@ -53,7 +70,8 @@ and Firefox their measured WebSocket handshake.
   browsers and opens an issue on drift.
 - Wheels for musl (Alpine), Windows ARM64 and free-threaded Python
   3.14t, and an sdist.
-- A documentation site, a comparison with curl_cffi and tls-client, benchmarks,
+- A documentation site with a generated API reference (mkdocstrings), a
+  comparison with curl_cffi and tls-client, benchmarks,
   fuzzing targets, daily network tests, and an AI skill (`skills/ja4ke`).
 
 ## [0.1.0] - 2026-12-21

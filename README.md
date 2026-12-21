@@ -194,7 +194,7 @@ DNS that maps it back to the IP.
 
 - 🐛 **Found a site where ja4ke gets blocked but the real browser doesn't?** Open an
   issue with the profile and what you saw. That's how fingerprint gaps get found.
-- 🧪 **Code**: QUIC 0-RTT, HTTP/3 for Firefox and Safari, more JA4 variants (JA4H,
+- 🧪 **Code**: HTTP/3 for Safari (needs a Mac), more JA4 variants (JA4H,
   JA4X). Check the roadmap below.
 - 📖 **Docs and examples**: recipes for scrapers, API clients, test harnesses.
 
@@ -256,7 +256,8 @@ welcome.
 - [x] A scheduled job that captures the current stable browsers and flags any drift from the profiles (an issue per drift)
 - [x] TLS session resumption (session tickets / PSK) and the 0-RTT offer, as browsers do on their second connection
 - [x] HTTP/1.1 keep-alive and pooling, 6 connections per host, Happy Eyeballs
-- [x] HTTP/3 / QUIC with the browser's QUIC and HTTP/3 fingerprint, and Alt-Svc upgrades (Chrome, Edge, Brave)
+- [x] HTTP/3 / QUIC with the browser's QUIC and HTTP/3 fingerprint, and Alt-Svc upgrades (Chrome, Edge, Brave, Firefox)
+- [x] QUIC 0-RTT and `google_initial_rtt` on resumed HTTP/3 connections, falling back to TCP like Chrome
 - [x] Consistency checks: a warning when custom headers contradict the profile
 - [x] Locale per session (`accept-language` in the browser's format)
 - [x] JavaScript: `run_js` (QuickJS) and `Session.browse()` (see the [JavaScript plan](https://github.com/Sheekovic/ja4ke/blob/main/docs/javascript.md))
@@ -270,7 +271,7 @@ welcome.
 - [x] Published comparison with curl_cffi and tls-client, and benchmarks
 - [x] Daily tests against public fingerprinting services
 - [x] Fuzzing for the ClientHello, HTTP/1.1, WebSocket, decoding and profile parsers
-- [x] Documentation site
+- [x] Documentation site, with a generated API reference
 - [x] An AI skill for coding assistants
 
 **Still to do** (**[you can help](#help-ja4ke-support-every-browser)**: one capture is enough for a browser)
@@ -278,13 +279,11 @@ welcome.
 - [ ] Chrome on macOS, Linux and Android (the scheduled job captures macOS and Linux; the profiles need adding)
 - [ ] Firefox on macOS, Linux and Android
 - [ ] Safari on iOS and iPadOS, Opera, Samsung Internet
-- [ ] HTTP/3 for Firefox and Safari profiles (capture their QUIC layer)
-- [ ] QUIC 0-RTT and `google_initial_rtt` on resumed HTTP/3 connections
+- [ ] HTTP/3 for Safari profiles (capture its QUIC layer; needs a Mac)
 - [ ] Opening a pull request automatically with each new browser version's profile
 - [ ] Timezone and other JavaScript-visible settings matched to the proxy's country in `browse()`
 - [ ] A test suite against real protected sites, run on a schedule
 - [ ] Linux on older glibc (manylinux2014, end of life)
-- [ ] A generated API reference in the documentation site
 
 ## License
 

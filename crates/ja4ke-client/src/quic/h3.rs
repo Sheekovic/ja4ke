@@ -34,10 +34,12 @@ fn random_u64() -> u64 {
     u64::from_le_bytes(b)
 }
 
-/// A reserved ("GREASE") HTTP/3 identifier, 0x1f * N + 0x21, with a 32-bit
-/// N as Chrome picks it (its ids measure up to about 2^37).
-fn grease_id() -> u64 {
-    0x1f * (random_u64() & 0xffff_ffff) + 0x21
+/// A reserved ("GREASE") HTTP/3 identifier, 0x1f * N + 0x21, with an N of
+/// `bits` random bits: Chrome 32 (its ids measure up to about 2^37), Firefox
+/// 57 (the most that keeps the id a varint).
+fn grease_id(bits: u8) -> u64 {
+    let bits = bits.clamp(1, 57);
+    0x1f * (random_u64() >> (64 - u32::from(bits))) + 0x21
 }
 
 fn frame(out: &mut Vec<u8>, ty: u64, payload: &[u8]) {
@@ -61,31 +63,53 @@ pub(crate) struct H3Connection {
     control: tokio::sync::Mutex<quinn::SendStream>,
     profile: Http3Profile,
     shared: Arc<Shared>,
+    /// `true` once the handshake is done; `false` while requests still go
+    /// out as 0-RTT early data.
+    confirmed: tokio::sync::watch::Receiver<bool>,
+    /// The server refused the 0-RTT data: what was sent early is resent.
+    early_rejected: AtomicBool,
+    /// A 0-RTT connection whose handshake then failed (or took too long):
+    /// what was sent early can go over TCP instead.
+    handshake_failed: AtomicBool,
+}
+
+/// Opens the control stream: SETTINGS (with GREASE) and a GREASE frame.
+async fn open_control(conn: &quinn::Connection, profile: &Http3Profile) -> Result<quinn::SendStream> {
+    let mut control = conn.open_uni().await.map_err(h3_err)?;
+    let mut out = vec![0x00]; // control stream
+    let mut settings = Vec::new();
+    for &(id, value) in &profile.settings {
+        let (id, value) = if is_reserved_h3(id) { (grease_id(32), random_u64() & 0xffff_ffff) } else { (id, value) };
+        write_varint(&mut settings, id);
+        write_varint(&mut settings, value);
+    }
+    frame(&mut out, SETTINGS, &settings);
+    if profile.grease_frame {
+        let mut payload = [0u8; 8];
+        btls::rand::rand_bytes(&mut payload).expect("random bytes");
+        let len = (random_u64() % (u64::from(profile.grease_frame_max_len.min(8)) + 1)) as usize;
+        frame(&mut out, grease_id(profile.grease_frame_n_bits), &payload[..len]);
+    }
+    control.write_all(&out).await.map_err(h3_err)?;
+    Ok(control)
 }
 
 impl H3Connection {
-    pub(crate) async fn start(conn: quinn::Connection, endpoint: quinn::Endpoint, profile: Http3Profile) -> Result<Arc<Self>> {
+    /// `zero_rtt`: for a connection that sends 0-RTT, quinn's answer to
+    /// whether the server took it. Like Chrome, the control stream and
+    /// GET/HEAD requests then go out before the handshake ends.
+    pub(crate) async fn start(
+        conn: quinn::Connection,
+        endpoint: quinn::Endpoint,
+        profile: Http3Profile,
+        zero_rtt: Option<(quinn::ZeroRttAccepted, Duration)>,
+    ) -> Result<Arc<Self>> {
         let table = profile
             .settings
             .iter()
             .find(|(id, _)| *id == SETTINGS_QPACK_MAX_TABLE_CAPACITY)
             .map_or(0, |&(_, v)| v);
-        let mut control = conn.open_uni().await.map_err(h3_err)?;
-        let mut out = vec![0x00]; // control stream
-        let mut settings = Vec::new();
-        for &(id, value) in &profile.settings {
-            let (id, value) = if is_reserved_h3(id) { (grease_id(), random_u64() & 0xffff_ffff) } else { (id, value) };
-            write_varint(&mut settings, id);
-            write_varint(&mut settings, value);
-        }
-        frame(&mut out, SETTINGS, &settings);
-        if profile.grease_frame {
-            let mut payload = [0u8; 8];
-            btls::rand::rand_bytes(&mut payload).expect("random bytes");
-            let len = (random_u64() % 4) as usize; // Chrome: a few bytes
-            frame(&mut out, grease_id(), &payload[..len]);
-        }
-        control.write_all(&out).await.map_err(h3_err)?;
+        let control = open_control(&conn, &profile).await?;
         let shared = Arc::new(Shared {
             decoder: Mutex::new(qpack::Decoder::new(table)),
             inserted: Notify::new(),
@@ -93,7 +117,67 @@ impl H3Connection {
             goaway: AtomicBool::new(false),
         });
         tokio::spawn(accept_uni(conn.clone(), shared.clone()));
-        Ok(Arc::new(Self { conn, _endpoint: endpoint, control: tokio::sync::Mutex::new(control), profile, shared }))
+        let (confirm, confirmed) = tokio::sync::watch::channel(zero_rtt.is_none());
+        let this = Arc::new(Self {
+            conn,
+            _endpoint: endpoint,
+            control: tokio::sync::Mutex::new(control),
+            profile,
+            shared,
+            confirmed,
+            early_rejected: AtomicBool::new(false),
+            handshake_failed: AtomicBool::new(false),
+        });
+        if let Some((accepted, handshake_timeout)) = zero_rtt {
+            let weak = Arc::downgrade(&this);
+            tokio::spawn(async move {
+                let ok = tokio::time::timeout(handshake_timeout, accepted).await;
+                let Some(this) = weak.upgrade() else { return };
+                let ok = match ok {
+                    Ok(ok) if ok || this.conn.close_reason().is_none() => ok,
+                    _ => {
+                        this.conn.close(0u32.into(), b"");
+                        this.handshake_failed.store(true, Ordering::Relaxed);
+                        let _ = confirm.send(true);
+                        return;
+                    }
+                };
+                let alpn = this
+                    .conn
+                    .handshake_data()
+                    .and_then(|d| d.downcast::<super::crypto::HandshakeData>().ok())
+                    .and_then(|d| d.protocol);
+                if alpn.as_deref() != Some(b"h3") {
+                    this.conn.close(0u32.into(), b"");
+                } else if !ok {
+                    // Streams opened early are gone: a new control stream,
+                    // and the decoder stream reopens when next needed.
+                    this.early_rejected.store(true, Ordering::Relaxed);
+                    *this.shared.decoder_stream.lock().await = None;
+                    match open_control(&this.conn, &this.profile).await {
+                        Ok(c) => *this.control.lock().await = c,
+                        Err(_) => this.conn.close(0x101u32.into(), b""), // H3_GENERAL_PROTOCOL_ERROR
+                    }
+                }
+                let _ = confirm.send(true);
+            });
+        }
+        Ok(this)
+    }
+
+    /// Waits until the handshake is over (at once without 0-RTT).
+    pub(crate) async fn confirmed(&self) {
+        let mut rx = self.confirmed.clone();
+        let _ = rx.wait_for(|done| *done).await;
+    }
+
+    pub(crate) fn rtt(&self) -> Duration {
+        self.conn.rtt()
+    }
+
+    /// See the field of the same name.
+    pub(crate) fn handshake_failed(&self) -> bool {
+        self.handshake_failed.load(Ordering::Relaxed)
     }
 
     /// Whether new requests can go on this connection.
@@ -106,8 +190,55 @@ impl H3Connection {
     }
 
     /// Sends a request; returns the status and headers once they arrive, and
-    /// streams the body into `body_tx`.
+    /// streams the body into `body_tx`. Before the handshake ends only GET
+    /// and HEAD go out (as 0-RTT data, like Chrome); a request the server's
+    /// refusal of 0-RTT cut off is sent again.
     pub(crate) async fn request(
+        self: &Arc<Self>,
+        method: &str,
+        scheme: &str,
+        authority: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: Option<Bytes>,
+        body_tx: ChunkSender,
+        idle: Duration,
+    ) -> Result<(u16, Vec<(String, String)>)> {
+        let early = !*self.confirmed.borrow();
+        if early && !matches!(method, "GET" | "HEAD") {
+            tokio::time::timeout(idle, self.confirmed()).await.map_err(|_| ClientError::Timeout(idle))?;
+        }
+        let early = !*self.confirmed.borrow();
+        let attempt = self.request_once(method, scheme, authority, path, headers, body.clone(), body_tx.clone(), idle);
+        let first = if early {
+            // Sent before the handshake: give up as soon as it fails.
+            let failed = async {
+                self.confirmed().await;
+                if !self.handshake_failed() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                r = attempt => r,
+                () = failed => Err(h3_err("the QUIC handshake failed")),
+            }
+        } else {
+            attempt.await
+        };
+        match first {
+            Err(_) if early => {
+                tokio::time::timeout(idle, self.confirmed()).await.map_err(|_| ClientError::Timeout(idle))?;
+                if !self.early_rejected.load(Ordering::Relaxed) || self.handshake_failed() {
+                    return first;
+                }
+                self.request_once(method, scheme, authority, path, headers, body, body_tx, idle).await
+            }
+            r => r,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn request_once(
         self: &Arc<Self>,
         method: &str,
         scheme: &str,
@@ -132,7 +263,25 @@ impl H3Connection {
         if order.is_empty() {
             order = vec![":method", ":authority", ":scheme", ":path"];
         }
-        let lower: Vec<(String, &str)> = headers.iter().map(|(n, v)| (n.to_ascii_lowercase(), v.as_str())).collect();
+        let mut lower: Vec<(String, &str)> = headers
+            .iter()
+            .map(|(n, v)| (n.to_ascii_lowercase(), v.as_str()))
+            .filter(|(n, _)| !self.profile.drop_headers.iter().any(|d| d.eq_ignore_ascii_case(n)))
+            .collect();
+        if self.profile.alt_used {
+            // Firefox: before the first of these; before `referer` too for
+            // no-cors subresources (images).
+            let no_cors = lower.iter().any(|(n, v)| n == "sec-fetch-mode" && *v == "no-cors");
+            let at = lower
+                .iter()
+                .position(|(n, _)| {
+                    matches!(n.as_str(), "upgrade-insecure-requests" | "priority" | "te")
+                        || n.starts_with("sec-fetch-")
+                        || (no_cors && n == "referer")
+                })
+                .unwrap_or(lower.len());
+            lower.insert(at, ("alt-used".to_string(), authority));
+        }
         let mut fields: Vec<(&str, &str)> = order.iter().filter_map(|p| pseudo(p).map(|v| (*p, v))).collect();
         for (n, v) in &lower {
             // Connection-specific headers do not exist in HTTP/3.
@@ -153,7 +302,11 @@ impl H3Connection {
             if let Some((_, value)) = lower.iter().find(|(n, _)| n == "priority") {
                 let mut payload = Vec::new();
                 write_varint(&mut payload, u64::from(send.id()));
-                payload.extend_from_slice(value.as_bytes());
+                if self.profile.compact_priority_update {
+                    payload.extend(value.bytes().filter(|b| *b != b' '));
+                } else {
+                    payload.extend_from_slice(value.as_bytes());
+                }
                 let mut f = Vec::new();
                 frame(&mut f, PRIORITY_UPDATE_REQUEST, &payload);
                 let _ = self.control.lock().await.write_all(&f).await;

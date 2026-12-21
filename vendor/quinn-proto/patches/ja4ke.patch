@@ -1,16 +1,39 @@
+diff -ru a/src/cid_queue.rs b/src/cid_queue.rs
+--- a/src/cid_queue.rs	2026-12-21 06:24:54.789625700 +0200
++++ b/src/cid_queue.rs	2026-12-21 06:24:54.837142900 +0200
+@@ -122,7 +122,14 @@
+         self.offset
+     }
+ 
+-    pub(crate) const LEN: usize = 5;
++    /// ja4ke: 8 rather than 5, so a profile may advertise an
++    /// active_connection_id_limit of up to 8 (Firefox does) and take the
++    /// connection IDs a server then sends. Upstream's own default advertised
++    /// limit stays at `DEFAULT_LIMIT`.
++    pub(crate) const LEN: usize = 8;
++
++    /// The active_connection_id_limit advertised when no profile sets one.
++    pub(crate) const DEFAULT_LIMIT: u32 = 5;
+ }
+ 
+ #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 diff -ru a/src/config/transport.rs b/src/config/transport.rs
---- a/src/config/transport.rs	2026-12-21 04:13:03.898931600 +0200
-+++ b/src/config/transport.rs	2026-12-21 04:15:05.664029400 +0200
-@@ -50,6 +50,8 @@
+--- a/src/config/transport.rs	2026-12-21 06:24:54.772626000 +0200
++++ b/src/config/transport.rs	2026-12-21 06:24:54.823140300 +0200
+@@ -50,6 +50,12 @@
      pub(crate) datagram_send_buffer_size: usize,
      #[cfg(test)]
      pub(crate) deterministic_packet_numbers: bool,
 +    /// ja4ke: Chrome's "chaos protection" of the client's first flight.
 +    pub(crate) chaos_protection: bool,
++    /// ja4ke: Firefox's (neqo's) "SNI slicing" of the ClientHello.
++    pub(crate) sni_slicing: bool,
++    /// ja4ke: pad datagrams with zero bytes after the packets (neqo).
++    pub(crate) zero_padding: bool,
  
      pub(crate) congestion_controller_factory: Arc<dyn congestion::ControllerFactory + Send + Sync>,
  
-@@ -309,6 +311,15 @@
+@@ -309,6 +315,31 @@
          self
      }
  
@@ -23,29 +46,123 @@ diff -ru a/src/config/transport.rs b/src/config/transport.rs
 +        self
 +    }
 +
++    /// ja4ke: lay out the client's ClientHello the way Firefox (neqo) does:
++    /// split in the middle of the server name, the part after the split sent
++    /// first and the part before it next, in the first packet. Off by default.
++    pub fn sni_slicing(&mut self, enabled: bool) -> &mut Self {
++        self.sni_slicing = enabled;
++        self
++    }
++
++    /// ja4ke: pad datagrams that need it (the client's Initial ones) with
++    /// zero bytes after the last packet, as Firefox (neqo) does, rather than
++    /// with PADDING frames inside it. Off by default.
++    pub fn zero_padding(&mut self, enabled: bool) -> &mut Self {
++        self.zero_padding = enabled;
++        self
++    }
++
      /// Whether to force every packet number to be used
      ///
      /// By default, packet numbers are occasionally skipped to ensure peers aren't ACKing packets
-@@ -396,6 +407,7 @@
+@@ -396,6 +427,9 @@
              datagram_send_buffer_size: 1024 * 1024,
              #[cfg(test)]
              deterministic_packet_numbers: false,
 +            chaos_protection: false,
++            sni_slicing: false,
++            zero_padding: false,
  
              congestion_controller_factory: Arc::new(congestion::CubicConfig::default()),
  
-@@ -432,6 +444,7 @@
+@@ -432,6 +466,9 @@
              datagram_send_buffer_size,
              #[cfg(test)]
                  deterministic_packet_numbers: _,
 +                chaos_protection: _,
++                sni_slicing: _,
++                zero_padding: _,
              congestion_controller_factory: _,
              enable_segmentation_offload,
              qlog_sink,
 diff -ru a/src/connection/mod.rs b/src/connection/mod.rs
---- a/src/connection/mod.rs	2026-12-21 04:13:03.917788200 +0200
-+++ b/src/connection/mod.rs	2026-12-21 04:13:04.007932200 +0200
-@@ -2175,6 +2175,28 @@
+--- a/src/connection/mod.rs	2026-12-21 06:24:54.763625800 +0200
++++ b/src/connection/mod.rs	2026-12-21 06:24:54.842801600 +0200
+@@ -134,6 +134,12 @@
+     endpoint_config: Arc<EndpointConfig>,
+     config: Arc<TransportConfig>,
+     rng: StdRng,
++    /// ja4ke: CRYPTO frames still to go in the current packet before it is
++    /// closed (SNI slicing puts exactly two in the first one).
++    crypto_frames_left: u8,
++    /// ja4ke: the packet just built ends its datagram (padded), as neqo
++    /// sends the SNI-sliced packet alone.
++    end_datagram: bool,
+     crypto: Box<dyn crypto::Session>,
+     /// The CID we initially chose, for use during the handshake
+     handshake_cid: ConnectionId,
+@@ -361,6 +367,8 @@
+             config,
+             rem_cids: CidQueue::new(rem_cid),
+             rng,
++            crypto_frames_left: 0,
++            end_datagram: false,
+             stats: ConnectionStats::default(),
+             version,
+         };
+@@ -642,7 +650,10 @@
+ 
+                 // Finish current packet
+                 if let Some(mut builder) = builder_storage.take() {
+-                    if pad_datagram {
++                    // ja4ke: with zero_padding the datagram is padded after
++                    // the packet is finished (below).
++                    let zero_pad = pad_datagram && self.config.zero_padding;
++                    if pad_datagram && !zero_pad {
+                         builder.pad_to(min_mtu);
+                     }
+ 
+@@ -681,6 +692,9 @@
+                     }
+ 
+                     builder.finish_and_track(now, self, sent_frames.take(), buf);
++                    if zero_pad && buf.len() < datagram_start + usize::from(min_mtu) {
++                        buf.resize(datagram_start + usize::from(min_mtu), 0);
++                    }
+ 
+                     if num_datagrams == 1 {
+                         // Set the segment size for this GSO batch to the size of the first UDP
+@@ -910,6 +924,9 @@
+ 
+             // Keep information about the packet around until it gets finalized
+             sent_frames = Some(sent);
++            if std::mem::take(&mut self.end_datagram) {
++                coalesce = false;
++            }
+ 
+             // Don't increment space_idx.
+             // We stay in the current space and check if there is more data to send.
+@@ -917,7 +934,8 @@
+ 
+         // Finish the last packet
+         if let Some(mut builder) = builder_storage {
+-            if pad_datagram {
++            let zero_pad = pad_datagram && self.config.zero_padding;
++            if pad_datagram && !zero_pad {
+                 builder.pad_to(min_mtu);
+             }
+ 
+@@ -932,6 +950,9 @@
+ 
+             let last_packet_number = builder.exact_number;
+             builder.finish_and_track(now, self, sent_frames, buf);
++            if zero_pad && buf.len() < datagram_start + usize::from(min_mtu) {
++                buf.resize(datagram_start + usize::from(min_mtu), 0);
++            }
+             self.path
+                 .congestion
+                 .on_sent(now, buf.len() as u64, last_packet_number);
+@@ -2175,6 +2196,68 @@
              }
              self.spaces[space].crypto_offset += outgoing.len() as u64;
              trace!("wrote {} {:?} CRYPTO bytes", outgoing.len(), space);
@@ -71,10 +188,50 @@ diff -ru a/src/connection/mod.rs b/src/connection/mod.rs
 +                self.spaces[space].pending.crypto.extend(pieces);
 +                continue;
 +            }
++            if space == SpaceId::Initial
++                && offset == 0
++                && self.side.is_client()
++                && self.config.sni_slicing
++            {
++                if let Some(sni) = find_sni(&outgoing) {
++                    // ja4ke: neqo's layout. The data is shared out evenly over
++                    // the packets it needs; the first one carries the part
++                    // from the middle of the server name, then the part
++                    // before it, each cut to fit.
++                    let len = outgoing.len();
++                    let header = 1 + 4 + 2 + self.rem_cids.active().len() + self.handshake_cid.len() + 1 + 2 + 4;
++                    let room = (usize::from(self.path.current_mtu()))
++                        .saturating_sub(header + 16)
++                        .max(1);
++                    let limit = len / len.div_ceil(room).max(1);
++                    let mid = (sni.start + sni.end) / 2;
++                    let (left, right) = (mid, len - mid);
++                    let ranges = if left + right <= limit {
++                        vec![mid..len, 0..mid]
++                    } else if left < limit {
++                        let tail = limit - left;
++                        vec![len - tail..len, 0..mid, mid..len - tail]
++                    } else if right < limit {
++                        let head = limit - right;
++                        vec![mid..len, 0..head, head..mid]
++                    } else {
++                        let half = limit / 2;
++                        vec![mid..mid + half, 0..half, half..mid, mid + half..len]
++                    };
++                    for r in ranges.into_iter().filter(|r| !r.is_empty()) {
++                        self.spaces[space].pending.crypto.push_back(frame::Crypto {
++                            offset: offset + r.start as u64,
++                            data: outgoing.slice(r),
++                        });
++                    }
++                    self.crypto_frames_left = 2;
++                    continue;
++                }
++            }
              self.spaces[space].pending.crypto.push_back(frame::Crypto {
                  offset,
                  data: outgoing,
-@@ -3261,7 +3283,26 @@
+@@ -3261,7 +3344,26 @@
          }
  
          // CRYPTO
@@ -101,12 +258,86 @@ diff -ru a/src/connection/mod.rs b/src/connection/mod.rs
              let mut frame = match space.pending.crypto.pop_front() {
                  Some(x) => x,
                  None => break,
+@@ -3300,6 +3402,14 @@
+                 frame.offset += len as u64;
+                 space.pending.crypto.push_front(frame);
+             }
++            // ja4ke: SNI slicing closes the first packet after its two frames.
++            if space_id == SpaceId::Initial && self.crypto_frames_left > 0 {
++                self.crypto_frames_left -= 1;
++                if self.crypto_frames_left == 0 {
++                    self.end_datagram = true;
++                    break;
++                }
++            }
+         }
+ 
+         if space_id == SpaceId::Data {
+@@ -4225,3 +4335,34 @@
+         }
+     }
+ }
++
++/// ja4ke: the byte range of the host name in a ClientHello handshake message
++/// (its first `server_name` entry), as neqo finds it for SNI slicing.
++fn find_sni(hello: &[u8]) -> Option<std::ops::Range<usize>> {
++    let u16_at = |i: usize| -> Option<usize> { Some(usize::from(*hello.get(i)?) << 8 | usize::from(*hello.get(i + 1)?)) };
++    if hello.first() != Some(&1) {
++        return None;
++    }
++    // type(1) length(3) version(2) random(32)
++    let mut pos = 4 + 2 + 32;
++    pos += 1 + usize::from(*hello.get(pos)?); // session id
++    pos += 2 + u16_at(pos)?; // cipher suites
++    pos += 1 + usize::from(*hello.get(pos)?); // compression methods
++    let end = (pos + 2 + u16_at(pos)?).min(hello.len());
++    pos += 2;
++    while pos + 4 <= end {
++        let (ty, len) = (u16_at(pos)?, u16_at(pos + 2)?);
++        let body = pos + 4;
++        if ty == 0 {
++            // list length(2) name type(1) host length(2) host
++            if len < 3 {
++                return None;
++            }
++            let host_len = u16_at(body + 3)?;
++            let start = body + 5;
++            return (start + host_len <= hello.len()).then_some(start..start + host_len);
++        }
++        pos = body + len;
++    }
++    None
++}
 diff -ru a/src/lib.rs b/src/lib.rs
---- a/src/lib.rs	2026-12-21 04:13:03.908040000 +0200
-+++ b/src/lib.rs	2026-12-21 04:19:29.067627600 +0200
+--- a/src/lib.rs	2026-12-21 06:24:54.784626400 +0200
++++ b/src/lib.rs	2026-12-21 06:24:54.833143500 +0200
 @@ -1,3 +1,5 @@
 +// ja4ke: upstream code; its deprecation warnings are not ours to fix here.
 +#![allow(deprecated)]
  //! Low-level protocol logic for the QUIC protoocol
  //!
  //! quinn-proto contains a fully deterministic implementation of QUIC protocol logic. It contains
+diff -ru a/src/tests/mod.rs b/src/tests/mod.rs
+--- a/src/tests/mod.rs	2026-12-21 06:24:54.785625700 +0200
++++ b/src/tests/mod.rs	2026-12-21 06:24:54.834143100 +0200
+@@ -2012,7 +2012,7 @@
+ 
+     use crate::LOC_CID_COUNT;
+     use crate::cid_queue::CidQueue;
+-    let mut active_cid_num = CidQueue::LEN as u64;
++    let mut active_cid_num = u64::from(CidQueue::DEFAULT_LIMIT); // ja4ke: the advertised limit
+     active_cid_num = active_cid_num.min(LOC_CID_COUNT);
+ 
+     let next_retire_prior_to = active_cid_num + 1;
+diff -ru a/src/transport_parameters.rs b/src/transport_parameters.rs
+--- a/src/transport_parameters.rs	2026-12-21 06:24:54.774626300 +0200
++++ b/src/transport_parameters.rs	2026-12-21 06:24:54.825143300 +0200
+@@ -164,7 +164,7 @@
+             active_connection_id_limit: if cid_gen.cid_len() == 0 {
+                 2 // i.e. default, i.e. unsent
+             } else {
+-                CidQueue::LEN as u32
++                CidQueue::DEFAULT_LIMIT
+             }
+             .into(),
+             max_datagram_frame_size: config

@@ -134,6 +134,12 @@ pub struct Connection {
     endpoint_config: Arc<EndpointConfig>,
     config: Arc<TransportConfig>,
     rng: StdRng,
+    /// ja4ke: CRYPTO frames still to go in the current packet before it is
+    /// closed (SNI slicing puts exactly two in the first one).
+    crypto_frames_left: u8,
+    /// ja4ke: the packet just built ends its datagram (padded), as neqo
+    /// sends the SNI-sliced packet alone.
+    end_datagram: bool,
     crypto: Box<dyn crypto::Session>,
     /// The CID we initially chose, for use during the handshake
     handshake_cid: ConnectionId,
@@ -361,6 +367,8 @@ impl Connection {
             config,
             rem_cids: CidQueue::new(rem_cid),
             rng,
+            crypto_frames_left: 0,
+            end_datagram: false,
             stats: ConnectionStats::default(),
             version,
         };
@@ -642,7 +650,10 @@ impl Connection {
 
                 // Finish current packet
                 if let Some(mut builder) = builder_storage.take() {
-                    if pad_datagram {
+                    // ja4ke: with zero_padding the datagram is padded after
+                    // the packet is finished (below).
+                    let zero_pad = pad_datagram && self.config.zero_padding;
+                    if pad_datagram && !zero_pad {
                         builder.pad_to(min_mtu);
                     }
 
@@ -681,6 +692,9 @@ impl Connection {
                     }
 
                     builder.finish_and_track(now, self, sent_frames.take(), buf);
+                    if zero_pad && buf.len() < datagram_start + usize::from(min_mtu) {
+                        buf.resize(datagram_start + usize::from(min_mtu), 0);
+                    }
 
                     if num_datagrams == 1 {
                         // Set the segment size for this GSO batch to the size of the first UDP
@@ -910,6 +924,9 @@ impl Connection {
 
             // Keep information about the packet around until it gets finalized
             sent_frames = Some(sent);
+            if std::mem::take(&mut self.end_datagram) {
+                coalesce = false;
+            }
 
             // Don't increment space_idx.
             // We stay in the current space and check if there is more data to send.
@@ -917,7 +934,8 @@ impl Connection {
 
         // Finish the last packet
         if let Some(mut builder) = builder_storage {
-            if pad_datagram {
+            let zero_pad = pad_datagram && self.config.zero_padding;
+            if pad_datagram && !zero_pad {
                 builder.pad_to(min_mtu);
             }
 
@@ -932,6 +950,9 @@ impl Connection {
 
             let last_packet_number = builder.exact_number;
             builder.finish_and_track(now, self, sent_frames, buf);
+            if zero_pad && buf.len() < datagram_start + usize::from(min_mtu) {
+                buf.resize(datagram_start + usize::from(min_mtu), 0);
+            }
             self.path
                 .congestion
                 .on_sent(now, buf.len() as u64, last_packet_number);
@@ -2197,6 +2218,46 @@ impl Connection {
                 self.spaces[space].pending.crypto.extend(pieces);
                 continue;
             }
+            if space == SpaceId::Initial
+                && offset == 0
+                && self.side.is_client()
+                && self.config.sni_slicing
+            {
+                if let Some(sni) = find_sni(&outgoing) {
+                    // ja4ke: neqo's layout. The data is shared out evenly over
+                    // the packets it needs; the first one carries the part
+                    // from the middle of the server name, then the part
+                    // before it, each cut to fit.
+                    let len = outgoing.len();
+                    let header = 1 + 4 + 2 + self.rem_cids.active().len() + self.handshake_cid.len() + 1 + 2 + 4;
+                    let room = (usize::from(self.path.current_mtu()))
+                        .saturating_sub(header + 16)
+                        .max(1);
+                    let limit = len / len.div_ceil(room).max(1);
+                    let mid = (sni.start + sni.end) / 2;
+                    let (left, right) = (mid, len - mid);
+                    let ranges = if left + right <= limit {
+                        vec![mid..len, 0..mid]
+                    } else if left < limit {
+                        let tail = limit - left;
+                        vec![len - tail..len, 0..mid, mid..len - tail]
+                    } else if right < limit {
+                        let head = limit - right;
+                        vec![mid..len, 0..head, head..mid]
+                    } else {
+                        let half = limit / 2;
+                        vec![mid..mid + half, 0..half, half..mid, mid + half..len]
+                    };
+                    for r in ranges.into_iter().filter(|r| !r.is_empty()) {
+                        self.spaces[space].pending.crypto.push_back(frame::Crypto {
+                            offset: offset + r.start as u64,
+                            data: outgoing.slice(r),
+                        });
+                    }
+                    self.crypto_frames_left = 2;
+                    continue;
+                }
+            }
             self.spaces[space].pending.crypto.push_back(frame::Crypto {
                 offset,
                 data: outgoing,
@@ -3341,6 +3402,14 @@ impl Connection {
                 frame.offset += len as u64;
                 space.pending.crypto.push_front(frame);
             }
+            // ja4ke: SNI slicing closes the first packet after its two frames.
+            if space_id == SpaceId::Initial && self.crypto_frames_left > 0 {
+                self.crypto_frames_left -= 1;
+                if self.crypto_frames_left == 0 {
+                    self.end_datagram = true;
+                    break;
+                }
+            }
         }
 
         if space_id == SpaceId::Data {
@@ -4265,4 +4334,35 @@ mod tests {
             assert_eq!(negotiate_max_idle_timeout(right, left), result);
         }
     }
+}
+
+/// ja4ke: the byte range of the host name in a ClientHello handshake message
+/// (its first `server_name` entry), as neqo finds it for SNI slicing.
+fn find_sni(hello: &[u8]) -> Option<std::ops::Range<usize>> {
+    let u16_at = |i: usize| -> Option<usize> { Some(usize::from(*hello.get(i)?) << 8 | usize::from(*hello.get(i + 1)?)) };
+    if hello.first() != Some(&1) {
+        return None;
+    }
+    // type(1) length(3) version(2) random(32)
+    let mut pos = 4 + 2 + 32;
+    pos += 1 + usize::from(*hello.get(pos)?); // session id
+    pos += 2 + u16_at(pos)?; // cipher suites
+    pos += 1 + usize::from(*hello.get(pos)?); // compression methods
+    let end = (pos + 2 + u16_at(pos)?).min(hello.len());
+    pos += 2;
+    while pos + 4 <= end {
+        let (ty, len) = (u16_at(pos)?, u16_at(pos + 2)?);
+        let body = pos + 4;
+        if ty == 0 {
+            // list length(2) name type(1) host length(2) host
+            if len < 3 {
+                return None;
+            }
+            let host_len = u16_at(body + 3)?;
+            let start = body + 5;
+            return (start + host_len <= hello.len()).then_some(start..start + host_len);
+        }
+        pos = body + len;
+    }
+    None
 }

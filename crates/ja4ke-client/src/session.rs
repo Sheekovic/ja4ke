@@ -61,6 +61,11 @@ pub enum Http3Mode {
 /// marks such an alternative service "broken" for 5 minutes at first).
 const H3_BROKEN_FOR: Duration = Duration::from_secs(300);
 
+/// Auto mode, an announced server without an open QUIC connection: how long
+/// a request waits for the one it starts before going over TCP (Chrome races
+/// the two). A resumed connection with 0-RTT is ready at once.
+const H3_RACE: Duration = Duration::from_millis(250);
+
 #[derive(Default)]
 struct H3State {
     conns: HashMap<String, Arc<H3Connection>>,
@@ -293,6 +298,8 @@ struct Inner {
     /// HTTP/3: `None` when the profile has no `[quic]` or it is turned off.
     quic: Option<QuicClient>,
     h3: Mutex<H3State>,
+    /// Signalled when a background QUIC connection attempt ends.
+    h3_done: tokio::sync::Notify,
 }
 
 /// Browsers' limit of HTTP/1.1 connections per server.
@@ -347,6 +354,7 @@ impl Session {
                 h1_hosts: Mutex::new(HashMap::new()),
                 quic,
                 h3: Mutex::new(H3State::default()),
+                h3_done: tokio::sync::Notify::new(),
             }),
         })
     }
@@ -424,20 +432,21 @@ impl Session {
     }
 
     /// Opens a QUIC connection to `origin` in the background, unless one is
-    /// open, opening, or the origin is marked broken.
-    fn spawn_h3(&self, host: &str, origin: &str, udp_port: u16) {
+    /// open, opening, or the origin is marked broken. `true` when this call
+    /// started one.
+    fn spawn_h3(&self, host: &str, origin: &str, udp_port: u16) -> bool {
         {
             let mut st = self.h3_state();
             if st.conns.get(origin).is_some_and(|c| c.is_usable())
                 || st.broken.get(origin).is_some_and(|until| *until > Instant::now())
                 || !st.connecting.insert(origin.to_string())
             {
-                return;
+                return false;
             }
         }
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             self.h3_state().connecting.remove(origin);
-            return;
+            return false;
         };
         let s = self.clone();
         let (host, origin) = (host.to_string(), origin.to_string());
@@ -453,7 +462,10 @@ impl Session {
                     st.broken.insert(origin, Instant::now() + H3_BROKEN_FOR);
                 }
             }
+            drop(st);
+            s.inner.h3_done.notify_waiters();
         });
+        true
     }
 
     /// The HTTP/3 connection to use for this request, if any. `Auto`: an
@@ -461,7 +473,7 @@ impl Session {
     async fn h3_for(&self, host: &str, port: u16) -> Option<Arc<H3Connection>> {
         self.inner.quic.as_ref()?;
         let origin = format!("{host}:{port}");
-        {
+        let reopen = {
             let mut st = self.h3_state();
             if let Some(c) = st.conns.get(&origin) {
                 if c.is_usable() {
@@ -473,15 +485,18 @@ impl Session {
                 return None;
             }
             if self.inner.config.http3 != Http3Mode::Always {
-                // A known announcement whose connection went away: reopen.
-                if let Some(&(p, until)) = st.alt_svc.get(&origin) {
-                    if until > Instant::now() {
-                        drop(st);
-                        self.spawn_h3(host, &origin, p);
-                    }
+                // A known announcement whose connection went away: reopen it
+                // (below), and use it if it is up quickly.
+                match st.alt_svc.get(&origin) {
+                    Some(&(p, until)) if until > Instant::now() => Some(p),
+                    _ => return None,
                 }
-                return None;
+            } else {
+                None
             }
+        };
+        if let Some(udp_port) = reopen {
+            return self.race_h3(host, &origin, udp_port).await;
         }
         // Always: connect now, one attempt at a time per server.
         let gate = {
@@ -508,6 +523,33 @@ impl Session {
                 }
                 None
             }
+        }
+    }
+
+    /// Auto mode: opens a QUIC connection to `origin` and waits up to
+    /// [`H3_RACE`] for it (a resumed one with 0-RTT is ready at once); past
+    /// that the request goes over TCP and the connection keeps opening.
+    async fn race_h3(&self, host: &str, origin: &str, udp_port: u16) -> Option<Arc<H3Connection>> {
+        let done = self.inner.h3_done.notified();
+        tokio::pin!(done);
+        done.as_mut().enable();
+        if !self.spawn_h3(host, origin, udp_port) {
+            return None;
+        }
+        let deadline = tokio::time::Instant::now() + H3_RACE;
+        loop {
+            let (ready, connecting) = {
+                let st = self.h3_state();
+                (st.conns.get(origin).filter(|c| c.is_usable()).cloned(), st.connecting.contains(origin))
+            };
+            if ready.is_some() || !connecting {
+                return ready;
+            }
+            if tokio::time::timeout_at(deadline, done.as_mut()).await.is_err() {
+                return None;
+            }
+            done.set(self.inner.h3_done.notified());
+            done.as_mut().enable();
         }
     }
 
@@ -926,7 +968,18 @@ impl Session {
         // browsers do not send QUIC through proxies.
         if https && proxy.is_none() && self.inner.quic.is_some() {
             if let Some(conn) = self.h3_for(host, port).await {
-                return self.h3_request(&conn, method, url, headers, body).await;
+                match self.h3_request(&conn, method, url, headers, body.clone()).await {
+                    // A 0-RTT request whose handshake then failed (only GET
+                    // and HEAD go early): like Chrome, send it over TCP and
+                    // leave QUIC for this server for a while.
+                    Err(_) if conn.handshake_failed() => {
+                        let origin = format!("{host}:{port}");
+                        let mut st = self.h3_state();
+                        st.conns.remove(&origin);
+                        st.broken.insert(origin, Instant::now() + H3_BROKEN_FOR);
+                    }
+                    r => return r,
+                }
             }
         }
 

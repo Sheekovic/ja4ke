@@ -714,7 +714,7 @@ fn run_quic(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let quic = quic_profile(&cap, &hellos, args.listen.starts_with('['))?;
+    let mut quic = quic_profile(&cap, &hellos, args.listen.starts_with('['))?;
     let Some(out) = &args.out else {
         let probe = Profile::from_client_hello(&hellos[0], Meta {
             name: args.name.clone(), browser: args.browser.clone(), version: args.version.clone(),
@@ -727,10 +727,15 @@ fn run_quic(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut profile = Profile::from_toml(&std::fs::read_to_string(out).map_err(|e| {
         format!("--out {}: {e} (capture the browser without --quic first)", out.display())
     })?)?;
-    // The client sends the same headers over HTTP/3 as over HTTP/2: check it.
+    // The client sends the same headers over HTTP/3 as over HTTP/2, less
+    // some (Firefox: `te`) and with `alt-used` (Firefox): check it.
     if let (Some(h), Some(nav)) = (&profile.headers, cap.requests.iter().find(|r| r.path == "/")) {
-        let h3: Vec<&str> = nav.headers.iter().map(|(n, _)| n.as_str()).filter(|n| !n.starts_with(':')).collect();
-        let h2: Vec<&str> = h.navigate.iter().map(|(n, _)| n.as_str()).collect();
+        let h3: Vec<&str> =
+            nav.headers.iter().map(|(n, _)| n.as_str()).filter(|n| !n.starts_with(':') && *n != "alt-used").collect();
+        quic.http3.drop_headers =
+            h.navigate.iter().map(|(n, _)| n.as_str()).filter(|n| !h3.contains(n)).map(str::to_string).collect();
+        let h2: Vec<&str> =
+            h.navigate.iter().map(|(n, _)| n.as_str()).filter(|n| h3.contains(n)).collect();
         if h3 != h2 {
             eprintln!("note: HTTP/3 page-load header order differs from HTTP/2:\n  h3 {h3:?}\n  h2 {h2:?}");
         }
@@ -761,6 +766,21 @@ fn quic_profile(
         platform: None, user_agent: None, verified: false, notes: None,
     };
     let mut tls = Profile::from_client_hello(hello, meta, permute).tls;
+    if permute && hellos.len() > 1 {
+        // Shuffled, but with the same last extensions every time: Firefox
+        // (NSS) keeps quic_transport_parameters and ECH at the end. Only
+        // those are trusted, since a short capture can end alike by chance.
+        let orders: Vec<Vec<u16>> = hellos.iter().map(core_order).collect();
+        let mut tail = Vec::new();
+        while let Some(&last) = orders[0].iter().rev().nth(tail.len()) {
+            let same = orders.iter().all(|o| o.iter().rev().nth(tail.len()) == Some(&last));
+            if !same || !matches!(last, 0x0039 | 0xfe0d | 0x0015) {
+                break;
+            }
+            tail.insert(0, last);
+        }
+        tls.permute_keep_last = tail;
+    }
     // Made per connection from [quic] transport_parameters.
     tls.extension_data.remove("0039");
     let resumed: Vec<&ClientHello> = hellos.iter().filter(|h| h.extension(0x0029).is_some()).collect();
@@ -774,15 +794,24 @@ fn quic_profile(
     let params = |h: &ClientHello| -> Vec<(u64, Vec<u8>)> {
         h.extension(0x39).and_then(parse_transport_parameters).unwrap_or_default()
     };
+    // GREASE: a reserved id (31 * N + 27) that changes between connections.
+    // One that stays, with its value, is a real parameter (Firefox's
+    // min_ack_delay, 0xff02de1a, has the reserved form).
+    let grease_tp = |id: u64| -> bool {
+        is_reserved(id)
+            && (hellos.len() < 2
+                && !matches!(id, 0xff02de1a | 0xff04de1a | 0xff04de1b)
+                || hellos.iter().any(|h| !params(h).iter().any(|(i, _)| *i == id)))
+    };
     let order = |h: &ClientHello| -> Vec<u64> {
-        params(h).into_iter().map(|(id, _)| id).filter(|&id| !is_reserved(id) && id != 0x3127).collect()
+        params(h).into_iter().map(|(id, _)| id).filter(|&id| !grease_tp(id) && id != 0x3127).collect()
     };
     let permute_tp = hellos.iter().skip(1).any(|h| order(h) != order(hello));
     let mut transport_parameters: Vec<TransportParameter> = params(hello)
         .into_iter()
         .filter(|(id, _)| *id != 0x3127) // google_initial_rtt: only with a cached RTT
         .map(|(id, v)| {
-            if is_reserved(id) {
+            if grease_tp(id) {
                 TransportParameter { id: 27, int: None, hex: None }
             } else if transport_parameter_is_int(id) {
                 let mut p = 0;
@@ -795,27 +824,70 @@ fn quic_profile(
     if permute_tp {
         transport_parameters.sort_by_key(|p| p.id);
     }
-    let chaos = first.first_flight.iter().any(|frames| {
-        frames.iter().filter(|f| matches!(f, ja4ke_core::quic::InitialFrame::Crypto { .. })).count() > 1
-            || frames.iter().any(|f| matches!(f, ja4ke_core::quic::InitialFrame::Ping))
-    });
+    use ja4ke_core::quic::InitialFrame;
+    let crypto = |frames: &[InitialFrame]| -> Vec<u64> {
+        frames.iter().filter_map(|f| if let InitialFrame::Crypto { offset, .. } = f { Some(*offset) } else { None }).collect()
+    };
+    let pings = cap.connections.iter().any(|c| c.first_flight.iter().flatten().any(|f| matches!(f, InitialFrame::Ping)));
+    // Firefox's SNI slicing: two CRYPTO frames in the first packet, the
+    // later part first, and no PING.
+    let sni_slicing = !pings
+        && cap.connections.iter().all(|c| {
+            c.first_flight.first().map(|f| crypto(f)).is_some_and(|o| o.len() == 2 && o[0] > 0 && o[1] == 0)
+        });
+    let chaos = !sni_slicing
+        && first.first_flight.iter().any(|frames| crypto(frames).len() > 1 || frames.iter().any(|f| matches!(f, InitialFrame::Ping)));
+    // Firefox: version_information lists more versions (QUIC v2 too) in a
+    // fixed order; Chrome sends the chosen version and GREASE, shuffled.
+    let fixed_version_order = params(hello).iter().any(|(id, v)| *id == 0x11 && v.len() > 12);
+    let dcid_lens: Vec<usize> = cap.connections.iter().map(|c| c.dcid_len).collect();
+    let random_dcid_len = dcid_lens.iter().any(|&l| l != dcid_lens[0]);
+    let grease_frame = cap.control_frames.iter().find(|(t, _)| is_reserved_h3(*t));
+    // Firefox draws N from 57 bits (ids near 2^62); Chrome from 32.
+    let grease_frame_n_bits = match grease_frame {
+        Some((t, _)) if (t - 0x21) / 0x1f >= 1 << 40 => 57,
+        _ => 32,
+    };
+    let priorities: Vec<String> = cap
+        .control_frames
+        .iter()
+        .filter(|(t, _)| *t == 0xf0700)
+        .map(|(_, p)| {
+            let mut at = 0;
+            let _ = read_varint(p, &mut at);
+            String::from_utf8_lossy(&p[at.min(p.len())..]).into_owned()
+        })
+        .collect();
+    let compact_priority_update = !priorities.is_empty() && priorities.iter().all(|p| !p.contains(' '))
+        && priorities.iter().any(|p| p.contains(','));
     let size = *first.first_flight_sizes.first().ok_or("no Initial datagram")?;
     let pseudo = cap.requests.first().map(|r| {
         r.headers.iter().filter(|(n, _)| n.starts_with(':')).map(|(n, _)| n.clone()).collect()
     });
     Ok(ja4ke_core::QuicProfile {
         version: first.version,
-        dcid_len: first.dcid_len as u8,
+        dcid_len: dcid_lens.iter().copied().min().unwrap_or(first.dcid_len) as u8,
+        random_dcid_len,
         scid_len: first.scid_len as u8,
         initial_size: (size + if ipv6 { 20 } else { 0 }) as u16,
         chaos_protection: chaos,
+        sni_slicing,
+        zero_padding: cap.connections.iter().any(|c| c.zero_padded),
+        fixed_version_order,
         permute_transport_parameters: permute_tp,
+        google_initial_rtt: hellos.iter().any(|h| params(h).iter().any(|(id, _)| *id == 0x3127)),
         transport_parameters,
         tls,
         http3: Http3Profile {
             settings: cap.settings.iter().map(|&(id, v)| if is_reserved_h3(id) { (0x21, 0) } else { (id, v) }).collect(),
-            grease_frame: cap.control_frames.iter().any(|(t, _)| is_reserved_h3(*t)),
-            priority_update: cap.control_frames.iter().any(|(t, _)| *t == 0xf0700),
+            grease_frame: grease_frame.is_some(),
+            grease_frame_n_bits,
+            // neqo: 0 to 7 bytes; Chrome: a few.
+            grease_frame_max_len: if grease_frame_n_bits == 57 { 7 } else { 3 },
+            priority_update: !priorities.is_empty(),
+            compact_priority_update,
+            alt_used: cap.requests.iter().any(|r| r.headers.iter().any(|(n, _)| n == "alt-used")),
+            drop_headers: Vec::new(), // set from the TCP profile when writing it
             pseudo_header_order: pseudo.unwrap_or_default(),
         },
     })

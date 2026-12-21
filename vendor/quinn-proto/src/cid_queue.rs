@@ -122,7 +122,14 @@ impl CidQueue {
         self.offset
     }
 
-    pub(crate) const LEN: usize = 5;
+    /// ja4ke: 8 rather than 5, so a profile may advertise an
+    /// active_connection_id_limit of up to 8 (Firefox does) and take the
+    /// connection IDs a server then sends. Upstream's own default advertised
+    /// limit stays at `DEFAULT_LIMIT`.
+    pub(crate) const LEN: usize = 8;
+
+    /// The active_connection_id_limit advertised when no profile sets one.
+    pub(crate) const DEFAULT_LIMIT: u32 = 5;
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]

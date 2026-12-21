@@ -18,6 +18,8 @@ themselves in the user agent and sec-ch-ua. On a Linux server, run it under
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import os
 import re
 import shutil
@@ -158,15 +160,16 @@ def main() -> int:
                     help="profile to compare the capture with (drift check); a folder: the "
                          "newest <browser>-<version>-<platform>.toml in it")
     ap.add_argument("--quic", action="store_true",
-                    help="Chromium browsers: also capture QUIC and HTTP/3 (a second run, forced "
-                         "onto HTTP/3 over udp/[::1]:PORT) into the profile's [quic] section")
+                    help="Chromium browsers and Firefox: also capture QUIC and HTTP/3 (a second run, "
+                         "forced onto HTTP/3 over udp/[::1]:PORT, Firefox udp/127.0.0.1:PORT) into "
+                         "the profile's [quic] section")
     ap.add_argument("--headless", action="store_true",
                     help="headless browser: TLS, HTTP/2 and header order are right, but the "
                          "user agent and sec-ch-ua say Headless")
     args = ap.parse_args()
 
-    if args.quic and args.browser in ("firefox", "safari"):
-        raise SystemExit("--quic: Chromium browsers only for now")
+    if args.quic and args.browser == "safari":
+        raise SystemExit("--quic: not for Safari yet (it cannot be forced onto HTTP/3 from the command line)")
     exe = find_exe(args.browser, args.exe)
     version = browser_version(exe)
     major = version.split(".")[0]
@@ -189,20 +192,7 @@ def main() -> int:
         prof = work / "browser-profile"
         prof.mkdir()
         if args.browser == "firefox":
-            # Trust this run's certificate for this host only.
-            (prof / "cert_override.txt").write_text(
-                "# PSM Certificate Override Settings file\n# This is a generated file!  Do not edit.\n"
-                f"localhost:{args.port}:\tOID.2.16.840.1.101.3.4.2.1\t{m.group(1)}\t\n"
-            )
-            (prof / "user.js").write_text(
-                'user_pref("browser.shell.checkDefaultBrowser", false);\n'
-                'user_pref("datareporting.policy.dataSubmissionEnabled", false);\n'
-                'user_pref("browser.aboutwelcome.enabled", false);\n'
-            )
-            cmd = [exe, "--no-remote", "--new-instance", "--profile", str(prof)]
-            if args.headless:
-                cmd.append("--headless")
-            cmd.append(url)
+            cmd = firefox_command(exe, prof, args.port, m.group(1), args.headless, url)
         else:
             cmd = [exe, *chromium_flags(prof, args.headless), "--ignore-certificate-errors", url]
         browser = start(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -237,6 +227,28 @@ def main() -> int:
     return 0
 
 
+FIREFOX_PREFS = [
+    'user_pref("browser.shell.checkDefaultBrowser", false);',
+    'user_pref("datareporting.policy.dataSubmissionEnabled", false);',
+    'user_pref("browser.aboutwelcome.enabled", false);',
+]
+
+
+def firefox_command(exe: str, prof: Path, port: int, sha256: str, headless: bool, url: str,
+                    extra_prefs: list[str] = ()) -> list[str]:
+    """A throwaway Firefox profile that trusts this run's certificate for
+    localhost:PORT only, and the command that opens `url` in it."""
+    (prof / "cert_override.txt").write_text(
+        "# PSM Certificate Override Settings file\n# This is a generated file!  Do not edit.\n"
+        f"localhost:{port}:\tOID.2.16.840.1.101.3.4.2.1\t{sha256}\t\n"
+    )
+    (prof / "user.js").write_text("\n".join([*FIREFOX_PREFS, *extra_prefs]) + "\n")
+    cmd = [exe, "--no-remote", "--new-instance", "--profile", str(prof)]
+    if headless:
+        cmd.append("--headless")
+    return [*cmd, url]
+
+
 def chromium_flags(prof: Path, headless: bool) -> list[str]:
     flags = [f"--user-data-dir={prof}", "--no-first-run", "--no-default-browser-check",
              "--disable-search-engine-choice-screen", "--window-position=-32000,-32000",
@@ -248,26 +260,39 @@ def chromium_flags(prof: Path, headless: bool) -> list[str]:
 
 def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
     """Second run: the browser forced onto HTTP/3; ja4ke-capture --quic adds
-    the [quic] section to `out`. The server listens on [::1], where the
-    browser resolves localhost first."""
+    the [quic] section to `out`. The server listens where the browser looks
+    for localhost first: [::1] for Chromium, 127.0.0.1 for Firefox."""
     work = Path(tempfile.mkdtemp(prefix="ja4ke-quic-"))
     log = work / "capture.log"
-    cmd = [capture_bin(args.capture_bin), "--quic", "--listen", f"[::1]:{args.port}",
+    firefox = args.browser == "firefox"
+    host = "127.0.0.1" if firefox else "[::1]"
+    cmd = [capture_bin(args.capture_bin), "--quic", "--listen", f"{host}:{args.port}",
            "--wait", str(int(args.timeout)), "--out", str(out)]
     with open(log, "w") as log_file:
         cap = start(cmd, stderr=log_file, stdout=log_file)
     browser = None
     try:
-        m = wait_for(log, r"spki=(\S+)", 15)
+        m = wait_for(log, r"spki=(\S+)\s+cert=(\S+)", 15)
         if not m:
             raise SystemExit("ja4ke-capture --quic did not start:\n" + log.read_text(errors="replace"))
         prof = work / "browser-profile"
         prof.mkdir()
-        browser = start([exe, *chromium_flags(prof, args.headless),
-                         f"--origin-to-force-quic-on=localhost:{args.port}",
-                         f"--ignore-certificate-errors-spki-list={m.group(1)}",
-                         f"https://localhost:{args.port}/"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        url = f"https://localhost:{args.port}/"
+        if firefox:
+            sha256 = ":".join(f"{b:02X}" for b in hashlib.sha256(base64.b64decode(m.group(2))).digest())
+            cmd = firefox_command(exe, prof, args.port, sha256, args.headless, url, [
+                # HTTP/3 straight away for this origin (a test pref), on loopback,
+                # with this run's certificate: Firefox otherwise refuses HTTP/3
+                # when the chain does not end at a built-in root.
+                f'user_pref("network.http.http3.alt-svc-mapping-for-testing", "localhost;h3=:{args.port}");',
+                'user_pref("network.http.http3.force-use-alt-svc-mapping-for-testing", true);',
+                'user_pref("network.http.http3.disable_when_third_party_roots_found", false);',
+            ])
+        else:
+            cmd = [exe, *chromium_flags(prof, args.headless),
+                   f"--origin-to-force-quic-on=localhost:{args.port}",
+                   f"--ignore-certificate-errors-spki-list={m.group(1)}", url]
+        browser = start(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             cap.wait(args.timeout + 15)
         except subprocess.TimeoutExpired:
@@ -278,6 +303,7 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
             stop_by_folder(work / "browser-profile")
         stop(cap)
         time.sleep(1)
+        shutil.rmtree(work / "browser-profile", ignore_errors=True)
     print(log.read_text(errors="replace"))
     shutil.rmtree(work, ignore_errors=True)
     return cap.returncode or 0

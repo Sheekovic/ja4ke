@@ -2012,7 +2012,7 @@ fn cid_retirement() {
 
     use crate::LOC_CID_COUNT;
     use crate::cid_queue::CidQueue;
-    let mut active_cid_num = CidQueue::LEN as u64;
+    let mut active_cid_num = u64::from(CidQueue::DEFAULT_LIMIT); // ja4ke: the advertised limit
     active_cid_num = active_cid_num.min(LOC_CID_COUNT);
 
     let next_retire_prior_to = active_cid_num + 1;

@@ -96,7 +96,8 @@ pub fn transport_parameter_name(id: u64) -> &'static str {
         0x3128 => "google_connection_options",
         0x3129 => "user_agent",
         0x4752 => "google_version",
-        0xff04de1b => "min_ack_delay",
+        0xff04de1b | 0xff04de1a | 0xff02de1a => "min_ack_delay",
+        0x1d => "reset_stream_at",
         0x0f739bbc1b666d05 | 0x0f739bbc1b666d06 => "enable_multipath",
         id if is_reserved(id) => "GREASE",
         _ => "unknown",
@@ -105,7 +106,7 @@ pub fn transport_parameter_name(id: u64) -> &'static str {
 
 /// Parameters whose value is an integer (and so is shown as one).
 pub fn transport_parameter_is_int(id: u64) -> bool {
-    matches!(id, 0x01 | 0x03..=0x0b | 0x0e | 0x20 | 0x3127 | 0xff04de1b)
+    matches!(id, 0x01 | 0x03..=0x0b | 0x0e | 0x20 | 0x3127 | 0xff04de1b | 0xff04de1a | 0xff02de1a)
 }
 
 pub fn h3_setting_name(id: u64) -> &'static str {

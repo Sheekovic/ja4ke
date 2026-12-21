@@ -4,7 +4,8 @@
 
 use std::any::Any;
 use std::ffi::c_int;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use btls::ssl::Ssl;
 use btls_sys as ffi;
@@ -404,6 +405,31 @@ pub(crate) struct BoringSession {
     handshaking: bool,
     handshake_data_ready: bool,
     app_secrets: Option<(Suite, Vec<u8>, Vec<u8>)>,
+    /// The server's transport parameters from the connection whose ticket
+    /// this one resumes: 0-RTT needs them (RFC 9000 7.4.1).
+    remembered_params: Option<Vec<u8>>,
+    /// Where this connection's server parameters are kept for the next one.
+    memory: Arc<ParamMemory>,
+    server_name: String,
+    /// 0-RTT was offered and BoringSSL gave the early keys.
+    early_offered: bool,
+    early_rejected: bool,
+}
+
+/// The server transport parameters last seen per server name.
+#[derive(Default)]
+pub(crate) struct ParamMemory(Mutex<HashMap<String, Vec<u8>>>);
+
+impl ParamMemory {
+    fn get(&self, server: &str) -> Option<Vec<u8>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(server).cloned()
+    }
+    fn put(&self, server: &str, params: Vec<u8>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(server.to_string(), params);
+    }
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 // SAFETY: quinn uses a session from one task at a time; `levels` is owned by
@@ -431,7 +457,7 @@ fn tls_error(alert: Option<u8>, what: &str) -> TransportError {
 }
 
 impl BoringSession {
-    fn new(ssl: Ssl, transport_params: &[u8]) -> Result<Self, String> {
+    fn new(ssl: Ssl, transport_params: &[u8], memory: Arc<ParamMemory>, server_name: &str) -> Result<Self, String> {
         let levels = Box::into_raw(Box::<Levels>::default());
         let raw = ssl.as_ptr();
         // SAFETY: `raw` is a live SSL; the Levels box outlives it (freed in Drop).
@@ -453,8 +479,16 @@ impl BoringSession {
             handshaking: true,
             handshake_data_ready: false,
             app_secrets: None,
+            remembered_params: memory.get(server_name),
+            memory,
+            server_name: server_name.to_string(),
+            early_offered: false,
+            early_rejected: false,
         };
         s.drive().map_err(|e| e.reason)?; // writes the ClientHello
+        // With a resumable session that allows it, BoringSSL offers 0-RTT and
+        // hands over the early write secret along with the ClientHello.
+        s.early_offered = s.levels().write[1].is_some() && s.remembered_params.is_some();
         Ok(s)
     }
 
@@ -469,13 +503,33 @@ impl BoringSession {
         // SAFETY: live SSL.
         let r = unsafe { ffi::SSL_do_handshake(raw) };
         if r == 1 {
+            // Offering 0-RTT, BoringSSL reports success right after the
+            // ClientHello; the handshake goes on.
+            if unsafe { ffi::SSL_in_early_data(raw) } == 1 {
+                return Ok(());
+            }
             self.handshaking = false;
             crate::tls::learn_intermediates(&self.ssl);
+            let mut ptr = std::ptr::null();
+            let mut len = 0;
+            // SAFETY: BoringSSL returns a buffer owned by the SSL.
+            unsafe { ffi::SSL_get_peer_quic_transport_params(raw, &mut ptr, &mut len) };
+            if len > 0 {
+                // SAFETY: as above.
+                let params = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+                self.memory.put(&self.server_name, params);
+            }
             return Ok(());
         }
         let err = unsafe { ffi::SSL_get_error(raw, r) };
         if err == ffi::SSL_ERROR_WANT_READ as c_int {
             Ok(())
+        } else if err == ffi::SSL_ERROR_EARLY_DATA_REJECTED as c_int {
+            // The server refused 0-RTT: quinn resends nothing sent early and
+            // the handshake carries on as a plain resumption.
+            self.early_rejected = true;
+            unsafe { ffi::SSL_reset_early_data_reject(raw) };
+            self.drive()
         } else {
             Err(tls_error(self.levels().alert, "TLS handshake"))
         }
@@ -500,11 +554,19 @@ impl crypto::Session for BoringSession {
     }
 
     fn early_crypto(&self) -> Option<(Box<dyn HeaderKey>, Box<dyn PacketKey>)> {
-        None // 0-RTT is not sent (see QuicProfile in docs).
+        if !self.early_offered {
+            return None;
+        }
+        let (suite, secret) = self.levels().write[1].clone()?;
+        Some((Box::new(Hp::from_secret(suite, &secret)), Box::new(Aead::from_secret(suite, &secret))))
     }
 
     fn early_data_accepted(&self) -> Option<bool> {
-        None
+        if self.handshaking {
+            return None;
+        }
+        // SAFETY: live SSL.
+        Some(!self.early_rejected && unsafe { ffi::SSL_early_data_accepted(self.ssl.as_ptr()) } == 1)
     }
 
     fn is_handshaking(&self) -> bool {
@@ -543,7 +605,11 @@ impl crypto::Session for BoringSession {
         // SAFETY: BoringSSL returns a buffer owned by the SSL.
         unsafe { ffi::SSL_get_peer_quic_transport_params(self.ssl.as_ptr(), &mut ptr, &mut len) };
         if len == 0 {
-            return Ok(None);
+            // Before the server answers: the remembered ones, for 0-RTT.
+            return match (&self.remembered_params, self.early_offered) {
+                (Some(p), true) => TransportParameters::read(Side::Client, &mut &p[..]).map(Some).map_err(Into::into),
+                _ => Ok(None),
+            };
         }
         // SAFETY: as above.
         let mut bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
@@ -608,7 +674,10 @@ impl crypto::Session for BoringSession {
 /// and the transport parameters encoded the way the browser does.
 pub(crate) struct ClientCrypto {
     pub(crate) tls: Arc<TlsConnector>,
-    pub(crate) encode_params: Box<dyn Fn(u32, &[(u64, Vec<u8>)]) -> Vec<u8> + Send + Sync>,
+    /// (QUIC version, server name, quinn's own parameters) -> the encoded
+    /// transport parameters to send.
+    pub(crate) encode_params: Box<dyn Fn(u32, &str, &[(u64, Vec<u8>)]) -> Vec<u8> + Send + Sync>,
+    pub(crate) memory: Arc<ParamMemory>,
 }
 
 impl crypto::ClientConfig for ClientCrypto {
@@ -622,14 +691,14 @@ impl crypto::ClientConfig for ClientCrypto {
         let mut own = Vec::new();
         params.write(&mut own);
         let own = ja4ke_core::quic::parse_transport_parameters(&own).unwrap_or_default();
-        let encoded = (self.encode_params)(version, &own);
+        let encoded = (self.encode_params)(version, server_name, &own);
         let fail = |e: String| ConnectError::InvalidServerName(format!("{server_name}: {e}"));
         let ssl = self
             .tls
             .configure_for(server_name)
             .and_then(|c| c.into_ssl(server_name).map_err(Into::into))
             .map_err(|e| fail(e.to_string()))?;
-        let session = BoringSession::new(ssl, &encoded).map_err(fail)?;
+        let session = BoringSession::new(ssl, &encoded, self.memory.clone(), server_name).map_err(fail)?;
         Ok(Box::new(session))
     }
 }

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use btls::ssl::{
     CertificateCompressionAlgorithm, CertificateCompressor, ConnectConfiguration, ExtensionType,
     KeyShare, NameType, SslConnector, SslFiletype, SslMethod, SslOptions, SslSession,
-    SslSessionCacheMode, SslStream, SslVerifyMode, SslVersion,
+    Ssl, SslSessionCacheMode, SslStream, SslVerifyMode, SslVersion,
 };
 use btls::x509::store::X509StoreBuilder;
 use btls::x509::X509;
@@ -22,6 +22,12 @@ use foreign_types::ForeignTypeRef;
 use ja4ke_core::clienthello::ext;
 use ja4ke_core::profile::from_hex;
 use ja4ke_core::{grease, Profile, Resumption};
+
+/// The ex_data slot holding the host a connection's sessions are saved under.
+fn session_host_index() -> btls::ex_data::Index<Ssl, String> {
+    static INDEX: std::sync::OnceLock<btls::ex_data::Index<Ssl, String>> = std::sync::OnceLock::new();
+    *INDEX.get_or_init(|| Ssl::new_ex_index().expect("an SSL ex_data index"))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum TlsError {
@@ -40,6 +46,8 @@ extern "C" {
         sigalgs: *const u16,
         num_sigalgs: usize,
     ) -> c_int;
+    fn SSL_set_ja4ke_extension_order(ssl: *mut btls_sys::SSL, ids: *const u16, num: usize) -> c_int;
+    fn SSL_set_ja4ke_tls12_extensions_in_tls13(ssl: *mut btls_sys::SSL, enabled: c_int);
 }
 
 /// ML-DSA-44/65/87: advertised like Chrome does, but BoringSSL cannot verify them,
@@ -180,6 +188,22 @@ struct PerConnection {
     advertised_sigalgs: Vec<u16>,
     trust_anchors: Option<Vec<u8>>,
     resumption: Resumption,
+    /// Shuffled per connection with a fixed tail (`permute_keep_last`):
+    /// (extensions to shuffle, the tail).
+    shuffle_keep_last: Option<(Vec<u16>, Vec<u16>)>,
+    /// extended_master_secret / renegotiation_info in a TLS 1.3-only hello.
+    tls12_extensions_in_tls13: bool,
+}
+
+/// A random order of `ids` (Fisher-Yates over BoringSSL's RNG).
+fn shuffled(ids: &[u16]) -> Vec<u16> {
+    let mut v = ids.to_vec();
+    let mut r = [0u8; 4];
+    for i in (1..v.len()).rev() {
+        btls::rand::rand_bytes(&mut r).expect("random bytes");
+        v.swap(i, u32::from_le_bytes(r) as usize % (i + 1));
+    }
+    v
 }
 
 /// The fixed extension order to give BoringSSL: the fresh hello's, plus any
@@ -453,6 +477,11 @@ impl TlsConnector {
                 cipher_name(c).ok_or_else(|| TlsError::Unsupported(format!("cipher {c:#06x}")))?,
             );
         }
+        if preserve_tls13 && ciphers.iter().all(|c| c >> 8 == 0x13) {
+            // TLS 1.3 only (inside QUIC): BoringSSL refuses a list without a
+            // TLS 1.2 suite, which a TLS 1.3-only hello never shows anyway.
+            names.push("ECDHE-ECDSA-AES128-GCM-SHA256".to_string());
+        }
         if !names.is_empty() {
             b.set_strict_cipher_list(&names.join(":"))?;
         }
@@ -572,8 +601,14 @@ impl TlsConnector {
             let store = cache.clone();
             b.set_session_cache_mode(SslSessionCacheMode::CLIENT);
             b.set_new_session_callback(move |ssl, session| {
-                let Some(host) = ssl.servername(NameType::HOST_NAME) else {
-                    return;
+                // The host the connection was made for: an IP address sends
+                // no SNI, but browsers resume those too.
+                let host = match ssl.ex_data(session_host_index()) {
+                    Some(h) => h.clone(),
+                    None => match ssl.servername(NameType::HOST_NAME) {
+                        Some(h) => h.to_string(),
+                        None => return,
+                    },
                 };
                 let mut map = store.lock().unwrap_or_else(|e| e.into_inner());
                 let tickets = map.entry(host.to_ascii_lowercase()).or_default();
@@ -612,6 +647,20 @@ impl TlsConnector {
                 advertised_sigalgs: t.signature_algorithms.clone(),
                 trust_anchors,
                 resumption: t.resumption.clone().unwrap_or_default(),
+                shuffle_keep_last: (t.permute_extensions && !t.permute_keep_last.is_empty()).then(|| {
+                    let tail = t.permute_keep_last.clone();
+                    let mut body: Vec<u16> = grease::strip(&t.extensions)
+                        .into_iter()
+                        .filter(|e| !tail.contains(e) && *e != 0x0029)
+                        .collect();
+                    // Only sent when resuming; shuffled with the rest.
+                    if t.resumption.as_ref().is_some_and(|r| r.early_data) && !body.contains(&0x002a) {
+                        body.push(0x002a);
+                    }
+                    (body, tail)
+                }),
+                tls12_extensions_in_tls13: grease::strip(&t.supported_versions) == [0x0304]
+                    && (has(0x0017) || has(0xff01)),
             },
             verify,
             sessions,
@@ -629,6 +678,9 @@ impl TlsConnector {
     /// there is one.
     pub fn configure_for(&self, host: &str) -> Result<ConnectConfiguration, TlsError> {
         let mut conf = self.configure()?;
+        if self.sessions.is_some() {
+            conf.set_ex_data(session_host_index(), host.to_ascii_lowercase());
+        }
         let saved = self.sessions.as_ref().and_then(|cache| {
             cache
                 .lock()
@@ -683,6 +735,18 @@ impl TlsConnector {
             if ok != 1 {
                 return Err(btls::error::ErrorStack::get().into());
             }
+        }
+        if let Some((body, tail)) = &p.shuffle_keep_last {
+            let mut order = shuffled(body);
+            order.extend_from_slice(tail);
+            // SAFETY: as above; BoringSSL copies the ids.
+            if unsafe { SSL_set_ja4ke_extension_order(ssl, order.as_ptr(), order.len()) } != 1 {
+                return Err(btls::error::ErrorStack::get().into());
+            }
+        }
+        if p.tls12_extensions_in_tls13 {
+            // SAFETY: as above.
+            unsafe { SSL_set_ja4ke_tls12_extensions_in_tls13(ssl, 1) };
         }
         if let Some(ids) = &p.trust_anchors {
             // SAFETY: as above; BoringSSL copies the bytes.

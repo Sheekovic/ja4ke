@@ -268,3 +268,26 @@ fn websocket_hello_matches_the_measured_one() {
         }
     }
 }
+
+/// Firefox's QUIC hello: TLS 1.3 only, yet with extended_master_secret and
+/// renegotiation_info, and shuffled with ECH always last (after
+/// quic_transport_parameters, which BoringSSL only sends inside QUIC).
+#[test]
+fn firefox_quic_hello_keeps_its_tail_and_tls12_extensions() {
+    let mut profile = builtin_profile("firefox-162-windows").unwrap();
+    let quic_tls = profile.quic.take().unwrap().tls;
+    assert_eq!(quic_tls.permute_keep_last, [0x0039, 0xfe0d]);
+    profile.tls = quic_tls.clone();
+    let connector = TlsConnector::new(&profile, false).unwrap();
+    let mut orders = std::collections::HashSet::new();
+    for _ in 0..8 {
+        let hello = capture_hello(&connector);
+        let ids = grease::strip(&hello.extension_ids());
+        assert_eq!(ids.last(), Some(&0xfe0d), "{ids:04x?}");
+        assert!(ids.contains(&0x0017) && ids.contains(&0xff01), "{ids:04x?}");
+        let want: Vec<u16> = quic_tls.extensions.iter().copied().filter(|e| *e != 0x0039).collect();
+        assert_eq!(sorted(ids.clone()), sorted(want));
+        orders.insert(ids);
+    }
+    assert!(orders.len() > 1, "the order is shuffled per connection");
+}

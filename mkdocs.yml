@@ -18,6 +18,24 @@ markdown_extensions:
   - toc: { permalink: true }
   - pymdownx.highlight
   - pymdownx.superfences
+plugins:
+  - search
+  # The API reference is read from the source and the native module's .pyi
+  # stubs; nothing is built or imported.
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [bindings/python/python]
+          options:
+            docstring_style: sphinx
+            show_source: false
+            show_root_heading: true
+            show_signature_annotations: true
+            separate_signature: true
+            members_order: source
+            filters: ["!^_"]
+            merge_init_into_class: true
+            show_if_no_docstring: true
 nav:
   - Home: index.md
   - Guide:
@@ -28,3 +46,4 @@ nav:
       - Profiles and capturing a browser: guide/profiles.md
   - ja4ke vs curl_cffi and tls-client: comparison.md
   - JavaScript: javascript.md
+  - API reference: reference.md

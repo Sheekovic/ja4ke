@@ -52,6 +52,10 @@ pub struct TransportConfig {
     pub(crate) deterministic_packet_numbers: bool,
     /// ja4ke: Chrome's "chaos protection" of the client's first flight.
     pub(crate) chaos_protection: bool,
+    /// ja4ke: Firefox's (neqo's) "SNI slicing" of the ClientHello.
+    pub(crate) sni_slicing: bool,
+    /// ja4ke: pad datagrams with zero bytes after the packets (neqo).
+    pub(crate) zero_padding: bool,
 
     pub(crate) congestion_controller_factory: Arc<dyn congestion::ControllerFactory + Send + Sync>,
 
@@ -320,6 +324,22 @@ impl TransportConfig {
         self
     }
 
+    /// ja4ke: lay out the client's ClientHello the way Firefox (neqo) does:
+    /// split in the middle of the server name, the part after the split sent
+    /// first and the part before it next, in the first packet. Off by default.
+    pub fn sni_slicing(&mut self, enabled: bool) -> &mut Self {
+        self.sni_slicing = enabled;
+        self
+    }
+
+    /// ja4ke: pad datagrams that need it (the client's Initial ones) with
+    /// zero bytes after the last packet, as Firefox (neqo) does, rather than
+    /// with PADDING frames inside it. Off by default.
+    pub fn zero_padding(&mut self, enabled: bool) -> &mut Self {
+        self.zero_padding = enabled;
+        self
+    }
+
     /// Whether to force every packet number to be used
     ///
     /// By default, packet numbers are occasionally skipped to ensure peers aren't ACKing packets
@@ -408,6 +428,8 @@ impl Default for TransportConfig {
             #[cfg(test)]
             deterministic_packet_numbers: false,
             chaos_protection: false,
+            sni_slicing: false,
+            zero_padding: false,
 
             congestion_controller_factory: Arc::new(congestion::CubicConfig::default()),
 
@@ -445,6 +467,8 @@ impl fmt::Debug for TransportConfig {
             #[cfg(test)]
                 deterministic_packet_numbers: _,
                 chaos_protection: _,
+                sni_slicing: _,
+                zero_padding: _,
             congestion_controller_factory: _,
             enable_segmentation_offload,
             qlog_sink,

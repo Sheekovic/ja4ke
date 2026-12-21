@@ -43,6 +43,9 @@ pub struct QuicConnection {
     pub client_hello: Vec<u8>,
     /// Long-header packet types seen in the first flight (0 Initial, 1 0-RTT).
     pub packet_types: Vec<u8>,
+    /// First-flight datagrams were padded with zero bytes after their
+    /// packets (Firefox), not with PADDING frames inside them.
+    pub zero_padded: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -115,7 +118,11 @@ impl AsyncUdpSocket for Tee {
 /// A new self-signed certificate; returns the rustls config for h3 and the
 /// base64 SHA-256 of its public key (for Chrome's
 /// `--ignore-certificate-errors-spki-list`).
-fn server_crypto(host: &str) -> Result<(rustls::ServerConfig, String), Box<dyn Error>> {
+/// The server's TLS config, its public key hash (base64, for Chrome's
+/// `--ignore-certificate-errors-spki-list`) and its certificate (base64 DER:
+/// Firefox does not take certificate exceptions over HTTP/3, so a script
+/// adds it to a throwaway profile's certificate store).
+fn server_crypto(host: &str) -> Result<(rustls::ServerConfig, String, String), Box<dyn Error>> {
     let mut names = vec!["localhost".to_string()];
     if host != "localhost" {
         names.push(host.to_string());
@@ -126,6 +133,7 @@ fn server_crypto(host: &str) -> Result<(rustls::ServerConfig, String), Box<dyn E
     use base64::Engine;
     let spki = base64::engine::general_purpose::STANDARD.encode(spki);
     let cert: CertificateDer<'static> = certified.cert.der().clone();
+    let cert_b64 = base64::engine::general_purpose::STANDARD.encode(cert.as_ref());
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -137,7 +145,7 @@ fn server_crypto(host: &str) -> Result<(rustls::ServerConfig, String), Box<dyn E
     // QUIC tickets that allow 0-RTT (RFC 9001 4.6.1), so the resumed
     // connection shows whether the browser sends early data.
     config.max_early_data_size = u32::MAX;
-    Ok((config, spki))
+    Ok((config, spki, cert_b64))
 }
 
 fn frame(out: &mut Vec<u8>, ty: u64, payload: &[u8]) {
@@ -252,7 +260,13 @@ async fn serve_connection(
     first_conn: bool,
     done: Arc<tokio::sync::Notify>,
 ) {
-    let Ok(conn) = incoming.await else { return };
+    let conn = match incoming.await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("QUIC handshake with the browser failed: {e} ({e:?})");
+            return;
+        }
+    };
     if first_conn {
         let alpn = conn
             .handshake_data()
@@ -302,9 +316,18 @@ fn decrypt_first_flights(datagrams: &[(SocketAddr, Vec<u8>)]) -> Vec<QuicConnect
     for (addr, d) in datagrams {
         let mut pos = 0;
         let mut counted = false;
+        let mut last_state: Option<usize> = None;
         while pos < d.len() {
             let p = &d[pos..];
             if p[0] & 0x80 == 0 || p.len() < 7 {
+                if p.iter().all(|b| *b == 0) && pos > 0 {
+                    // Datagram padding after the packets, not inside them.
+                    if let Some(s) = last_state.and_then(|k| states.get_mut(k)) {
+                        if !s.conn.first_flight.is_empty() && s.conn.first_flight_sizes.len() <= 2 {
+                            s.conn.zero_padded = true;
+                        }
+                    }
+                }
                 break; // short header: past the handshake
             }
             let version = u32::from_be_bytes([p[1], p[2], p[3], p[4]]);
@@ -366,6 +389,7 @@ fn decrypt_first_flights(datagrams: &[(SocketAddr, Vec<u8>)]) -> Vec<QuicConnect
                 }
                 if let Some((k, (plain, _pn))) = opened {
                     state_idx = Some(k);
+                    last_state = Some(k);
                     let s = &mut states[k];
                     if !s.complete {
                         if let Some(frames) = parse_initial_frames(&plain, &mut s.crypto) {
@@ -408,7 +432,7 @@ fn decrypt_first_flights(datagrams: &[(SocketAddr, Vec<u8>)]) -> Vec<QuicConnect
 pub fn capture(listen: &str, host: &str, timeout: Duration) -> Result<QuicCapture, Box<dyn Error>> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async move {
-        let (crypto, spki) = server_crypto(host)?;
+        let (crypto, spki, cert_b64) = server_crypto(host)?;
         let qcrypto = quinn::crypto::rustls::QuicServerConfig::try_from(crypto)?;
         let server = quinn::ServerConfig::with_crypto(Arc::new(qcrypto));
         let socket = std::net::UdpSocket::bind(listen)?;
@@ -425,6 +449,7 @@ pub fn capture(listen: &str, host: &str, timeout: Duration) -> Result<QuicCaptur
         eprintln!("Listening for QUIC on udp/{local}.");
         eprintln!("Certificate public key (SPKI SHA-256, base64): {spki}");
         println!("spki={spki}");
+        println!("cert={cert_b64}");
         eprintln!("Open https://{host}:{}/ in a browser forced to HTTP/3, for example", local.port());
         eprintln!(
             "  chrome --origin-to-force-quic-on={host}:{port} --ignore-certificate-errors-spki-list={spki} https://{host}:{port}/",
