@@ -22,9 +22,14 @@ a silently different fingerprint.
 
 ```
 cargo build --release -p ja4ke-capture
-python scripts/capture.py chrome --out chrome.toml        # chrome, edge, brave, firefox
+python scripts/capture.py chrome --out chrome.toml        # chrome, edge, brave, opera, firefox
 python scripts/capture.py chrome --quic --out chrome.toml # also HTTP/3 and QUIC
+python scripts/capture.py firefox --android-emulator --quic --out ff-android.toml
 ```
+
+Safari (`--throwaway-machine`, plus `--ios-simulator` or `--ios-simulator ipad`
+for iOS) and the Android emulator (`--android-emulator`: Chrome, Firefox or
+Samsung Internet) are covered in [HTTP/3 and QUIC](http3.md#capturing-a-browsers-quic-layer).
 
 The script opens the browser (a real window, kept off screen: headless
 browsers announce themselves), skips the certificate warning for this run only,

@@ -18,6 +18,7 @@ markdown_extensions:
   - toc: { permalink: true }
   - pymdownx.highlight
   - pymdownx.superfences
+  - pymdownx.details
 plugins:
   - search
   # The API reference is read from the source and the native module's .pyi

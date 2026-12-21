@@ -6,7 +6,7 @@ for page loads, `fetch()` calls and WebSockets, all captured from the real
 browser.
 
 ```
-pip install ja4ke
+pip install -U ja4ke
 ```
 
 ```python
@@ -20,22 +20,49 @@ with ja4ke.Session("chrome-159-windows") as s:
 
 ## Built-in profiles
 
-| profile | captured from |
-|---|---|
-| `chrome-159-windows` | Chrome 159.0.8154.112 |
-| `edge-159-windows` | Microsoft Edge 159.0.4402.72 |
-| `brave-159-windows` | Brave 1.101.67 (Chromium 159) |
-| `firefox-162-windows` | Firefox 162.0.1 |
-| `chrome-157-android` | Chrome 157 for Android (Android emulator, newest image), HTTP/3 included |
-| `samsung-31-android` | Samsung Internet 31 (Chromium 148), Samsung's own build in the Android emulator; HTTP/2 |
-| `firefox-162-android` | Firefox 162.0.1 for Android (Android emulator), HTTP/3 included |
-| `safari-26-macos` | Safari 26 on macOS, HTTP/3 included |
-| `safari-26-ipados` | Safari 26.2 on iPadOS 26.2 (iPad simulator), HTTP/3 included |
-| `opera-142-windows` | Opera 142.0.6098.45 (Chromium 159), HTTP/3 included |
-| `safari-27-macos` | Safari 27.2 on macOS 26 (GitHub runner), HTTP/3 included |
-| `safari-26-ios` | Safari 26.2 on iOS 26.2 (iOS Simulator), HTTP/3 included |
-| `chrome-159-linux`, `chrome-159-macos` | Chrome 159 on Linux and macOS (GitHub runners) |
-| `firefox-162-linux`, `firefox-162-macos` | Firefox 162 on Linux and macOS (GitHub runners) |
+16 profiles, each one captured from the real browser on that platform, desktop
+and mobile:
+
+| Browser | Windows | macOS | Linux | Android | iPhone / iPad |
+|---|---|---|---|---|---|
+| **Chrome** | `chrome-159-windows` | `chrome-159-macos` | `chrome-159-linux` | `chrome-157-android` | |
+| **Firefox** | `firefox-162-windows` | `firefox-162-macos` | `firefox-162-linux` | `firefox-162-android` | |
+| **Safari** | | `safari-26-macos`<br>`safari-27-macos` | | | `safari-26-ios`<br>`safari-26-ipados` |
+| **Edge** | `edge-159-windows` | | | | |
+| **Brave** | `brave-159-windows` | | | | |
+| **Opera** | `opera-142-windows` | | | | |
+| **Samsung Internet** | | | | `samsung-31-android` | |
+
+Every one of them speaks **HTTP/3** with the browser's own QUIC fingerprint, except
+Samsung Internet (HTTP/2). A weekly job captures the current browsers again on
+GitHub's runners (real windows, Xcode's iOS simulator, the Android emulator) and
+flags any change.
+
+```python
+s = ja4ke.Session("safari-26-ios")         # an iPhone
+s = ja4ke.Session("samsung-31-android")    # a Galaxy phone's browser
+```
+
+??? note "Where each profile was captured"
+
+    | profile | captured from |
+    |---|---|
+    | `chrome-159-windows` | Chrome 159.0.8154.112 on Windows |
+    | `chrome-159-macos` | Chrome 159.0.8154.59 on macOS 15 (GitHub runner) |
+    | `chrome-159-linux` | Chrome 159.0.8154.112 on Ubuntu 24.04 (GitHub runner) |
+    | `chrome-157-android` | Chrome 157.0.8103.50 for Android (Android emulator, newest image) |
+    | `edge-159-windows` | Microsoft Edge 159.0.4402.72 |
+    | `brave-159-windows` | Brave 1.101.67 (Chromium 159) |
+    | `opera-142-windows` | Opera 142.0.6098.45 (Chromium 159) |
+    | `firefox-162-windows` | Firefox 162.0.1 on Windows |
+    | `firefox-162-macos` | Firefox 162.0 on macOS 15 (GitHub runner) |
+    | `firefox-162-linux` | Firefox 162.0.1 on Ubuntu 24.04 (GitHub runner) |
+    | `firefox-162-android` | Firefox 162.0.1 for Android (Android emulator) |
+    | `safari-26-macos` | Safari 26.6 on macOS 26 |
+    | `safari-27-macos` | Safari 27.2 on macOS 26 (GitHub runner) |
+    | `safari-26-ios` | Safari 26.2 on iOS 26.2 (iOS simulator) |
+    | `safari-26-ipados` | Safari 26.2 on iPadOS 26.2 (iPad simulator) |
+    | `samsung-31-android` | Samsung Internet 31.0.0.81 (Chromium 148), Samsung's own build (Android emulator) |
 
 `ja4ke.builtin_profiles()` lists them; any captured TOML file works too
 (`ja4ke.Profile.load("my-browser.toml")`). See
