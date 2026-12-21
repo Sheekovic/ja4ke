@@ -467,18 +467,48 @@ def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str
         adb("push", str(config), f"/data/local/tmp/{package}-geckoview-config.yaml")
         adb("shell", "chmod", "644", f"/data/local/tmp/{package}-geckoview-config.yaml")
     if browser == "chrome" and log is not None:
-        # Chrome's new tab page, then Ctrl+L, the address and Enter.
+        # Chrome's new tab page; tap its address bar, type the address, Enter.
         adb("shell", "am", "start", "-a", "android.intent.action.MAIN", "-c",
             "android.intent.category.LAUNCHER", package)
-        time.sleep(10)
-        adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_L", check=False)
-        time.sleep(1)
-        adb("shell", "input", "text", url, check=False)
-        adb("shell", "input", "keyevent", "KEYCODE_ENTER", check=False)
-        if wait_for(log, r"captured the page load", 25):
-            return
-        print("the typed address did not open; opening it through an intent instead", flush=True)
+        for _ in range(6):
+            time.sleep(5)
+            box = android_find(("url_bar", "search_box_text", "search_box"))
+            if box:
+                break
+        if box:
+            adb("shell", "input", "tap", str(box[0]), str(box[1]))
+            time.sleep(2)
+            adb("shell", "input", "text", url, check=False)
+            adb("shell", "input", "keyevent", "KEYCODE_ENTER", check=False)
+            if wait_for(log, r"captured the page load", 25):
+                return
+        print("could not type the address (on screen: "
+              f"{android_screen_summary()}); opening it through an intent instead", flush=True)
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url, package)
+
+
+def android_screen() -> str:
+    adb("shell", "uiautomator", "dump", "/data/local/tmp/ui.xml", check=False)
+    return adb("shell", "cat", "/data/local/tmp/ui.xml", check=False)
+
+
+def android_find(ids: tuple[str, ...]) -> tuple[int, int] | None:
+    """The centre of the first on-screen Chrome view with one of these ids."""
+    screen = android_screen()
+    for want in ids:
+        m = re.search(rf'resource-id="com\.android\.chrome:id/{want}"[^>]*?'
+                      r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen)
+        if m:
+            x1, y1, x2, y2 = map(int, m.groups())
+            return (x1 + x2) // 2, (y1 + y2) // 2
+    return None
+
+
+def android_screen_summary() -> str:
+    screen = android_screen()
+    ids = re.findall(r'resource-id="(?:com\.android\.chrome:id/)?([^"]+)"', screen)
+    texts = [t for t in re.findall(r' text="([^"]+)"', screen)][:8]
+    return f"ids {sorted(set(ids))[:25]}, texts {texts}"
 
 
 def close_android(browser: str) -> None:
