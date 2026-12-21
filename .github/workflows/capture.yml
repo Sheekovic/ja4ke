@@ -48,6 +48,8 @@ jobs:
           # simulator has iOS's. Not Chrome: the image's Chrome is months old
           # and only the Play Store updates it.
           - { os: ubuntu-24.04, browser: firefox, id: firefox-Android, extra: --android-emulator }
+          - { os: ubuntu-24.04, browser: chrome, id: chrome-Android, extra: --android-emulator, image: "android-38.0-beta2;google_apis_ps16k" }
+          - { os: ubuntu-24.04, browser: chrome, id: chrome-Android37, extra: --android-emulator, image: "android-37.2;google_apis" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -60,13 +62,13 @@ jobs:
       - name: Build ja4ke-capture
         run: cargo build --release -p ja4ke-capture
       - name: Start the Android emulator
-        if: endsWith(matrix.id, '-Android')
+        if: contains(matrix.id, '-Android')
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          img="system-images;android-36;google_apis;x86_64"
+          img="system-images;${{ matrix.image || 'android-36;google_apis' }};x86_64"
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
           # avdmanager and the emulator must agree on where the AVD lives.
           export ANDROID_AVD_HOME="$HOME/.android/avd"
