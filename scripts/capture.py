@@ -470,11 +470,15 @@ def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str
         # Chrome's new tab page; tap its address bar, type the address, Enter.
         adb("shell", "am", "start", "-a", "android.intent.action.MAIN", "-c",
             "android.intent.category.LAUNCHER", package)
-        for _ in range(6):
+        for _ in range(8):
             time.sleep(5)
             box = android_find(("url_bar", "search_box_text", "search_box"))
             if box:
                 break
+            # A first-run dialog (notifications, say) in the way: "No thanks".
+            no = android_find(("negative_button",))
+            if no:
+                adb("shell", "input", "tap", str(no[0]), str(no[1]))
         if box:
             adb("shell", "input", "tap", str(box[0]), str(box[1]))
             time.sleep(2)
