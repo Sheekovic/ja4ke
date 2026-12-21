@@ -19,7 +19,10 @@ items = s.get("https://example.com/api/items")               # ja4ke, with its c
 ```
 
 - The browser is the profile's own (Chrome, Edge, Brave or Opera), found in its usual
-  install folder or given by `executable=`. It must be the profile's major
+  install folder or given by `executable=`. Only desktop profiles: with a
+  phone's (`chrome-157-android`, `safari-26-ios`...) `browse()` raises
+  `BrowseError`, as a desktop browser would show the site another device than
+  the session's requests. It must be the profile's major
   version, or `browse()` refuses (`strict_version=False` to allow it).
 - It uses the session's proxy (`http`, `https`, `socks5`; a user name and
   password work for HTTP proxies, answered over the DevTools protocol).

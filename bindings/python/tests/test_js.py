@@ -33,6 +33,18 @@ def test_browse_refuses_what_it_cannot_do():
         s.browse("http://127.0.0.1:1/")
 
 
+@pytest.mark.parametrize("name, device", [
+    ("chrome-157-android", "an Android phone"),
+    ("samsung-31-android", "an Android phone"),
+    ("safari-26-ios", "an iPhone"),
+    ("safari-26-ipados", "an iPad"),
+])
+def test_browse_refuses_a_phone_profile(name, device):
+    # Refused before a browser is looked for or started: nothing listens here.
+    with pytest.raises(BrowseError, match=f"{name} is {device}"):
+        ja4ke.Session(name).browse("http://127.0.0.1:1/")
+
+
 @pytest.fixture
 def js_page():
     seen = []

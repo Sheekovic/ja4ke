@@ -477,8 +477,9 @@ class Session(_Base):
         locale: Optional[str] = None,
         geo_service: str = GEO_SERVICE,
     ) -> BrowseResult:
-        """Opens ``url`` once in the real browser of the profile (Chrome, Edge,
-        Brave or Opera), through the session's proxy, and waits for ``until``
+        """Opens ``url`` once in the real browser of the profile (a desktop
+        Chrome, Edge, Brave or Opera profile; a phone's is refused with
+        :class:`BrowseError`), through the session's proxy, and waits for ``until``
         (``"load"``, ``"domcontentloaded"``, ``"networkidle"``) or for the cookie
         ``until_cookie``. The browser's cookies then go into this session, so
         the following ja4ke requests continue where the browser stopped.

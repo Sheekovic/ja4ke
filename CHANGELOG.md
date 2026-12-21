@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `Session.browse()` refuses a phone's profile (Android, iOS, iPadOS) with a
+  `BrowseError`: it opened desktop Chrome, which the site saw as Windows,
+  another device than the session's requests.
+
 ## [0.1.1] - 2026-12-21
 
 ### Browser profiles

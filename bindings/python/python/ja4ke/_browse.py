@@ -83,6 +83,9 @@ class BrowseResult:
     headers: dict = field(default_factory=dict)
 
 
+_MOBILE = {"android": "an Android phone", "ios": "an iPhone", "ipados": "an iPad"}
+
+
 def find_browser(browser: str, executable: Optional[str] = None) -> str:
     if browser not in _EXECUTABLES:
         raise BrowseError(
@@ -189,6 +192,15 @@ def browse(
     geo_service: str = GEO_SERVICE,
 ) -> BrowseResult:
     profile = session.profile
+    # A desktop browser would show the site another device than the
+    # session's requests do: a phone's cookies earned by a Windows PC.
+    device = _MOBILE.get((profile.platform or "").lower())
+    if device:
+        raise BrowseError(
+            f"browse() opens a desktop browser, and {profile.name} is {device}: the site would "
+            "see another device than this session's requests. Use browse() with a desktop "
+            "profile, or carry on over HTTP with this one"
+        )
     if until not in ("load", "domcontentloaded", "networkidle"):
         raise ValueError('until must be "load", "domcontentloaded" or "networkidle"')
     if geolocation is not None and geolocation != "auto":
