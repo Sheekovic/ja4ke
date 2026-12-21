@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
 ### Browser profiles
 
 | Profile | JA4 (TCP) | JA4 (QUIC) |

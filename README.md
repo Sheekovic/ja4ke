@@ -263,7 +263,7 @@ welcome.
 - [x] Chrome 159, Firefox 162, Safari 26 (macOS)
 - [x] Wheels for Linux, Windows and macOS on PyPI
 
-**Done since 0.1.0** (in the next release)
+**Done in 0.1.1**
 
 - [x] Edge 159 and Brave (Chromium 159) on Windows
 - [x] A scheduled job that captures the current stable browsers and flags any drift from the profiles (an issue per drift)
