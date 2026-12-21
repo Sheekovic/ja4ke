@@ -60,9 +60,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-14, target: aarch64 }
+          - { runner: macos-15, target: aarch64 }
           # Intel Macs: cross-compiled on the Apple Silicon runner.
-          - { runner: macos-14, target: x86_64 }
+          - { runner: macos-15, target: x86_64 }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -85,7 +85,7 @@ jobs:
           - { os: ubuntu-24.04, wheel: wheel-linux-x86_64, python: "3.13" }
           - { os: ubuntu-24.04-arm, wheel: wheel-linux-aarch64, python: "3.12" }
           - { os: windows-latest, wheel: wheel-windows-x64, python: "3.12" }
-          - { os: macos-14, wheel: wheel-macos-aarch64, python: "3.12" }
+          - { os: macos-15, wheel: wheel-macos-aarch64, python: "3.12" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
