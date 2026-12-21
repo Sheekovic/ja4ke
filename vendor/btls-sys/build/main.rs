@@ -228,6 +228,12 @@ fn get_boringssl_cmake_config(config: &Config) -> cmake::Config {
         }
     }
 
+    // ja4ke: on Windows on ARM, CMake reports the processor as AMD64 and
+    // BoringSSL links x86-64 assembly; build it without assembly there.
+    if config.target_os == "windows" && config.target_arch == "aarch64" {
+        boringssl_cmake.define("OPENSSL_NO_ASM", "YES");
+    }
+
     if config.host == config.target {
         return boringssl_cmake;
     }

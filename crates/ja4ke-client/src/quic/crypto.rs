@@ -513,7 +513,7 @@ impl crypto::Session for BoringSession {
 
     fn read_handshake(&mut self, buf: &[u8]) -> Result<bool, TransportError> {
         let raw = self.ssl.as_ptr();
-        let level = ffi::ssl_encryption_level_t(self.levels().read_level as c_int);
+        let level = ffi::ssl_encryption_level_t(self.levels().read_level as _); // int on Windows, unsigned elsewhere
         // SAFETY: live SSL and a valid buffer.
         if unsafe { ffi::SSL_provide_quic_data(raw, level, buf.as_ptr(), buf.len()) } != 1 {
             return Err(tls_error(self.levels().alert, "CRYPTO data"));

@@ -163,7 +163,7 @@ pip install ja4ke
 Wheels for Linux (x86_64 and aarch64; `manylinux_2_28`: Ubuntu 20.04+, Debian 11+,
 RHEL 8+, and `musllinux_1_2`: Alpine), Windows (x64 and ARM64) and macOS (Apple
 Silicon and Intel). One `abi3` wheel per platform covers Python 3.9 and newer, plus
-wheels for free-threaded 3.13t and 3.14t; the sdist builds anywhere else.
+wheels for free-threaded 3.14t; the sdist builds anywhere else.
 Documentation: [sheekovic.github.io/ja4ke](https://sheekovic.github.io/ja4ke/). Nothing to compile on
 the server: no Rust, no BoringSSL, no browser.
 
@@ -266,7 +266,7 @@ welcome.
 - [x] Per-request `timeout`, `proxy` and `allow_redirects`; configurable retries
 - [x] Auth helpers (Basic, Bearer) and client certificates
 - [x] Server-sent events
-- [x] sdist, Alpine / musl wheels, Windows on ARM64, free-threaded Python (3.13t / 3.14t)
+- [x] sdist, Alpine / musl wheels, Windows on ARM64, free-threaded Python 3.14t
 - [x] Published comparison with curl_cffi and tls-client, and benchmarks
 - [x] Daily tests against public fingerprinting services
 - [x] Fuzzing for the ClientHello, HTTP/1.1, WebSocket, decoding and profile parsers

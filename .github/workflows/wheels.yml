@@ -1,5 +1,6 @@
 # Builds ja4ke wheels for Linux (glibc and musl; x86_64, aarch64), Windows
-# (x64, arm64) and macOS (arm64, x86_64), free-threaded wheels (3.13t, 3.14t),
+# (x64, arm64) and macOS (arm64, x86_64), free-threaded wheels (3.14t; PyO3 supports no
+# earlier free-threaded Python),
 # and the sdist; tests them (the Intel macOS wheel is built but not run), and
 # publishes to PyPI on a version tag (v0.1.0, ...).
 #
@@ -57,10 +58,11 @@ jobs:
       - uses: PyO3/maturin-action@v1
         env:
           # Build scripts must be able to dlopen libclang (bindgen), which a
-          # statically linked musl binary cannot.
+          # statically linked musl binary cannot. Cargo applies RUSTFLAGS to
+          # build scripts only without --target, so no `target:` here: the
+          # container already matches the runner's architecture.
           RUSTFLAGS: -C target-feature=-crt-static
         with:
-          target: ${{ matrix.target }}
           manylinux: musllinux_1_2
           container: quay.io/pypa/musllinux_1_2_${{ matrix.target }}
           args: --release --out dist
@@ -117,21 +119,19 @@ jobs:
         if: runner.os == 'Windows'
       - uses: actions/setup-python@v7
         with:
-          python-version: |
-            3.13t
-            3.14t
+          python-version: 3.14t
       - uses: PyO3/maturin-action@v1
         if: runner.os == 'Linux'
         with:
           manylinux: "2_28"
-          args: --release --out dist -i python3.13t python3.14t
+          args: --release --out dist -i python3.14t
           before-script-linux: dnf install -y cmake clang clang-libs git perl
       - uses: PyO3/maturin-action@v1
         if: runner.os != 'Linux'
         env:
           LIBCLANG_PATH: C:\Program Files\LLVM\bin
         with:
-          args: --release --out dist -i python3.13t python3.14t
+          args: --release --out dist -i python3.14t
       - name: Test on 3.14t, GIL off
         shell: bash
         env:

@@ -52,7 +52,7 @@ and Firefox their measured WebSocket handshake.
   `--compare` reports drift; a scheduled workflow captures the stable
   browsers and opens an issue on drift.
 - Wheels for musl (Alpine), Windows ARM64 and free-threaded Python
-  3.13t/3.14t, and an sdist.
+  3.14t, and an sdist.
 - A documentation site, a comparison with curl_cffi and tls-client, benchmarks,
   fuzzing targets, daily network tests, and an AI skill (`skills/ja4ke`).
 
