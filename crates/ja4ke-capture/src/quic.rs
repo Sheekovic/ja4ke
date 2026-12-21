@@ -9,7 +9,7 @@
 //! The HTTP/3 side records the browser's unidirectional streams, its SETTINGS
 //! and the request headers in order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::io::{self, IoSliceMut};
@@ -28,6 +28,8 @@ use sha2::{Digest, Sha256};
 
 pub const PROBE: &str = "/__ja4ke_h3_fetch";
 pub const RESUME: &str = "/__ja4ke_h3_resume";
+/// `--serve`: the page the visitor's script opens over HTTP/3 last.
+pub const H3_PAGE: &str = "/__ja4ke_h3_page";
 
 /// One QUIC connection as the browser opened it.
 #[derive(Debug, Default, Clone)]
@@ -46,6 +48,11 @@ pub struct QuicConnection {
     /// First-flight datagrams were padded with zero bytes after their
     /// packets (Firefox), not with PADDING frames inside them.
     pub zero_padded: bool,
+    /// The destination connection ID of the first Initial, which names the
+    /// connection (`--serve` matches it to a visitor's connection).
+    pub dcid: Vec<u8>,
+    /// Where the datagrams came from.
+    pub remote: Option<SocketAddr>,
 }
 
 #[derive(Debug, Clone)]
@@ -54,7 +61,7 @@ pub struct H3Request {
     pub headers: Vec<(String, String)>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct QuicCapture {
     pub connections: Vec<QuicConnection>,
     /// Unidirectional stream types the browser opened, in order.
@@ -185,6 +192,9 @@ async fn read_frame(recv: &mut quinn::RecvStream, buf: &mut Vec<u8>) -> Option<(
                 buf.drain(..end);
                 return Some((t, payload));
             }
+        }
+        if buf.len() > 1 << 20 {
+            return None; // no frame this page sends is that large
         }
         let mut chunk = [0u8; 4096];
         match recv.read(&mut chunk).await {
@@ -401,7 +411,14 @@ fn decrypt_first_flights(datagrams: &[(SocketAddr, Vec<u8>)]) -> Vec<QuicConnect
                         states.push(State {
                             addr: *addr,
                             keys,
-                            conn: QuicConnection { version, dcid_len, scid_len, ..Default::default() },
+                            conn: QuicConnection {
+                                version,
+                                dcid_len,
+                                scid_len,
+                                dcid: dcid.to_vec(),
+                                remote: Some(*addr),
+                                ..Default::default()
+                            },
                             crypto: BTreeMap::new(),
                             complete: false,
                         });
@@ -505,4 +522,293 @@ pub fn capture(listen: &str, host: &str, timeout: Duration) -> Result<QuicCaptur
         result.connections = decrypt_first_flights(&datagrams);
         Ok(result)
     })
+}
+
+// --serve: HTTP/3 for every visitor, each connection filed under its visitor.
+
+/// What the HTTP/3 server of `--serve` reports to the visitors' captures.
+pub trait Visitors: Send + Sync + 'static {
+    /// The first request on a connection names its visitor, who gets the
+    /// connection's record. False for a token nobody was given.
+    fn attach(&self, token: &str, record: Arc<Mutex<QuicCapture>>) -> bool;
+    /// The visitor's page arrived over HTTP/3: the last thing it sends.
+    fn h3_done(&self, token: &str);
+}
+
+/// One visitor's connections as one capture, in the order they were filed:
+/// the HTTP/3 control stream of the first that has one, the others'
+/// PRIORITY_UPDATEs, and every request.
+pub fn merge(parts: &[QuicCapture]) -> QuicCapture {
+    let mut out = QuicCapture::default();
+    for p in parts {
+        out.connections.extend(p.connections.iter().cloned());
+        out.requests.extend(p.requests.iter().cloned());
+        if out.alpn.is_none() {
+            out.alpn = p.alpn.clone();
+        }
+        if out.control_conn.is_none() && p.control_conn.is_some() {
+            out.control_conn = p.control_conn;
+            out.uni_streams = p.uni_streams.clone();
+            out.settings = p.settings.clone();
+            out.control_frames = p.control_frames.clone();
+        } else {
+            let updates = p.control_frames.iter().filter(|(t, _)| *t == 0xf0700).map(|(_, payload)| payload.clone());
+            out.later_priority_updates.extend(updates);
+        }
+        out.later_priority_updates.extend(p.later_priority_updates.iter().cloned());
+    }
+    out
+}
+
+/// Long-header datagrams (the handshake) per address, for a while.
+type Seen = Arc<Mutex<HashMap<SocketAddr, Vec<(Instant, Vec<u8>)>>>>;
+
+/// A UDP socket that keeps each address's handshake datagrams, so a
+/// connection's Initial packets can be read once its visitor is known.
+struct AddrTee {
+    inner: Arc<dyn AsyncUdpSocket>,
+    seen: Seen,
+}
+
+impl fmt::Debug for AddrTee {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AddrTee")
+    }
+}
+
+impl AsyncUdpSocket for AddrTee {
+    fn create_io_poller(self: Arc<Self>) -> Pin<Box<dyn UdpPoller>> {
+        self.inner.clone().create_io_poller()
+    }
+    fn try_send(&self, transmit: &Transmit) -> io::Result<()> {
+        self.inner.try_send(transmit)
+    }
+    fn poll_recv(&self, cx: &mut Context, bufs: &mut [IoSliceMut<'_>], meta: &mut [RecvMeta]) -> Poll<io::Result<usize>> {
+        let r = self.inner.poll_recv(cx, bufs, meta);
+        if let Poll::Ready(Ok(n)) = &r {
+            let now = Instant::now();
+            let mut seen = self.seen.lock().unwrap();
+            for i in 0..*n {
+                let m = &meta[i];
+                for d in bufs[i][..m.len].chunks(m.stride.max(1)) {
+                    if d.first().is_none_or(|b| b & 0x80 == 0) {
+                        continue; // short header: after the handshake
+                    }
+                    let known = seen.len();
+                    match seen.get_mut(&m.addr) {
+                        Some(list) if list.len() < 32 => list.push((now, d.to_vec())),
+                        Some(_) => {}
+                        None if known < 8192 => {
+                            seen.insert(m.addr, vec![(now, d.to_vec())]);
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        r
+    }
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.inner.local_addr()
+    }
+    fn max_transmit_segments(&self) -> usize {
+        self.inner.max_transmit_segments()
+    }
+    fn max_receive_segments(&self) -> usize {
+        self.inner.max_receive_segments()
+    }
+    fn may_fragment(&self) -> bool {
+        self.inner.may_fragment()
+    }
+}
+
+/// Serves HTTP/3 to visitors until the socket fails. Each connection's
+/// record goes to the visitor named by its first request (`?t=`).
+pub fn serve_visitors(
+    socket: std::net::UdpSocket,
+    crypto: rustls::ServerConfig,
+    visitors: Arc<dyn Visitors>,
+) -> Result<(), Box<dyn Error>> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(async move {
+        let qcrypto = quinn::crypto::rustls::QuicServerConfig::try_from(crypto)?;
+        let mut server = quinn::ServerConfig::with_crypto(Arc::new(qcrypto));
+        let mut transport = quinn::TransportConfig::default();
+        transport.max_idle_timeout(Some(Duration::from_secs(20).try_into()?));
+        server.transport_config(Arc::new(transport));
+        server.max_incoming(1024);
+        let runtime: Arc<dyn Runtime> = Arc::new(quinn::TokioRuntime);
+        let seen: Seen = Arc::default();
+        let tee = Arc::new(AddrTee { inner: runtime.wrap_udp_socket(socket)?, seen: seen.clone() });
+        let endpoint =
+            quinn::Endpoint::new_with_abstract_socket(quinn::EndpointConfig::default(), Some(server), tee, runtime)?;
+        let pruned = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                let now = Instant::now();
+                pruned.lock().unwrap().retain(|_, list| {
+                    list.last().is_some_and(|(t, _)| now.duration_since(*t) < Duration::from_secs(60))
+                });
+            }
+        });
+        while let Some(incoming) = endpoint.accept().await {
+            tokio::spawn(visitor_connection(incoming, seen.clone(), visitors.clone()));
+        }
+        Ok(())
+    })
+}
+
+async fn visitor_connection(incoming: quinn::Incoming, seen: Seen, visitors: Arc<dyn Visitors>) {
+    let dcid = incoming.orig_dst_cid().to_vec();
+    let remote = incoming.remote_address();
+    let Ok(conn) = incoming.await else { return };
+    let record = Arc::new(Mutex::new(QuicCapture::default()));
+    record.lock().unwrap().alpn = conn
+        .handshake_data()
+        .and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+        .and_then(|d| d.protocol)
+        .map(|p| String::from_utf8_lossy(&p).into_owned());
+    // Our control stream with (empty) SETTINGS, kept open while the
+    // connection lasts.
+    let _control = match conn.open_uni().await {
+        Ok(mut ctrl) => {
+            let mut b = vec![0x00];
+            frame(&mut b, 0x04, &[]);
+            let _ = ctrl.write_all(&b).await;
+            Some(ctrl)
+        }
+        Err(_) => None,
+    };
+    let uni = {
+        let conn = conn.clone();
+        let record = record.clone();
+        tokio::spawn(async move {
+            while let Ok(r) = conn.accept_uni().await {
+                tokio::spawn(read_uni(r, record.clone(), conn.stable_id()));
+            }
+        })
+    };
+    let owner: Arc<Mutex<Option<String>>> = Arc::default();
+    let first = FirstFlight { seen, dcid, remote };
+    let first = Arc::new(first);
+    while let Ok((send, recv)) = conn.accept_bi().await {
+        let request = VisitorRequest {
+            record: record.clone(),
+            conn: conn.clone(),
+            owner: owner.clone(),
+            first: first.clone(),
+            visitors: visitors.clone(),
+        };
+        tokio::spawn(request.serve(send, recv));
+    }
+    uni.abort();
+}
+
+/// Where a connection's Initial packets are found.
+struct FirstFlight {
+    seen: Seen,
+    dcid: Vec<u8>,
+    remote: SocketAddr,
+}
+
+impl FirstFlight {
+    fn read(&self) -> Option<QuicConnection> {
+        let datagrams: Vec<(SocketAddr, Vec<u8>)> = self
+            .seen
+            .lock()
+            .unwrap()
+            .get(&self.remote)
+            .map(|list| list.iter().map(|(_, d)| (self.remote, d.clone())).collect())
+            .unwrap_or_default();
+        decrypt_first_flights(&datagrams).into_iter().find(|c| c.dcid == self.dcid)
+    }
+}
+
+struct VisitorRequest {
+    record: Arc<Mutex<QuicCapture>>,
+    conn: quinn::Connection,
+    owner: Arc<Mutex<Option<String>>>,
+    first: Arc<FirstFlight>,
+    visitors: Arc<dyn Visitors>,
+}
+
+impl VisitorRequest {
+    async fn serve(self, mut send: quinn::SendStream, mut recv: quinn::RecvStream) {
+        let mut buf = Vec::new();
+        let Some((0x01, block)) = read_frame(&mut recv, &mut buf).await else { return };
+        let Ok((headers, _)) = qpack::Decoder::new(0).decode(&block) else { return };
+        let path = headers.iter().find(|(n, _)| n == ":path").map(|(_, v)| v.clone()).unwrap_or_default();
+        while read_frame(&mut recv, &mut buf).await.is_some() {}
+        self.record.lock().unwrap().requests.push(H3Request { path: path.clone(), headers });
+
+        let token = crate::h2::query_param(&path, "t").filter(|t| crate::h2::is_token(t));
+        if let Some(t) = &token {
+            let first = {
+                let mut owner = self.owner.lock().unwrap();
+                owner.is_none().then(|| *owner = Some(t.clone())).is_some()
+            };
+            if first {
+                if let Some(c) = self.first.read() {
+                    self.record.lock().unwrap().connections.push(c);
+                }
+                self.visitors.attach(t, self.record.clone());
+            }
+        }
+        let page;
+        let (status, body, ctype): (&str, &[u8], &str) = match (path.split('?').next().unwrap_or_default(), &token) {
+            (PROBE | RESUME, _) => ("200", b"h3", "text/plain"),
+            (H3_PAGE, Some(t)) => {
+                page = crate::h2::page("", Some(t), true);
+                ("200", page.as_bytes(), "text/html; charset=utf-8")
+            }
+            _ => ("404", b"", "text/plain"),
+        };
+        let mut resp = Vec::new();
+        frame(
+            &mut resp,
+            0x01,
+            &qpack::encode_field_section(&[(":status", status), ("content-type", ctype), ("cache-control", "no-store")]),
+        );
+        frame(&mut resp, 0x00, body);
+        let _ = send.write_all(&resp).await;
+        let _ = send.finish();
+        let _ = send.stopped().await;
+        match (path.split('?').next().unwrap_or_default(), &token) {
+            (PROBE, _) => {
+                // A new connection for the next fetch, to see the resumed hello.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                self.conn.close(0x100u32.into(), b"");
+            }
+            (H3_PAGE, Some(t)) => self.visitors.h3_done(t),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_a_visitors_connections() {
+        let control = |settings: Vec<(u64, u64)>, frames: Vec<(u64, Vec<u8>)>| QuicCapture {
+            settings,
+            control_frames: frames,
+            control_conn: Some(1),
+            ..Default::default()
+        };
+        let mut first = control(vec![(1, 0)], vec![(0x04, vec![]), (0xf0700, b"\x00u=0".to_vec())]);
+        first.connections.push(QuicConnection { dcid: vec![1], ..Default::default() });
+        first.requests.push(H3Request { path: PROBE.into(), headers: vec![] });
+        let mut second = control(vec![(1, 99)], vec![(0x04, vec![]), (0xf0700, b"\x04u=1".to_vec())]);
+        second.connections.push(QuicConnection { dcid: vec![2], ..Default::default() });
+        second.requests.push(H3Request { path: RESUME.into(), headers: vec![] });
+
+        let m = merge(&[first, second]);
+        assert_eq!(m.connections.iter().map(|c| c.dcid[0]).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(m.settings, [(1, 0)]);
+        assert_eq!(m.later_priority_updates, [b"\x04u=1".to_vec()]);
+        assert_eq!(m.requests.len(), 2);
+    }
 }

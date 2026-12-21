@@ -13,7 +13,7 @@ use crate::ws;
 
 /// Headers whose values depend on the page, the cookies or a reload, so a
 /// profile must not copy them.
-const PER_REQUEST_HEADERS: &[&str] = &[
+pub const PER_REQUEST_HEADERS: &[&str] = &[
     "cookie",
     "referer",
     "origin",

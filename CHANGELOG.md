@@ -7,8 +7,10 @@
 - `ja4ke-capture --serve DIR`: a capture server that stays up and records
   every browser that opens it, many at once, naming each capture from what the
   browser sent and marking it `known`, `changed` or `new` against the built-in
-  profiles. `--cert` and `--key` serve a real certificate (no warning). No IP
-  address is saved.
+  profiles. `--cert` and `--key` serve a real certificate (no warning). Each
+  visitor is then moved onto HTTP/3 by `Alt-Svc`, like a site does, and its
+  QUIC and HTTP/3 are captured too (`--no-quic` to skip). No IP address is
+  saved.
 
 ### Fixed
 

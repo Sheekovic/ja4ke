@@ -79,7 +79,15 @@ for example `chrome-159-windows` or `samsung-31-android`, and saved:
 - `captures/profiles/<name>-<key>.toml`: the profile, the first time a
   fingerprint is seen. Marked as not verified: review it before adding it.
 
+HTTP/3 is captured too, the way a site gets it: once the TCP part is in, the
+second page announces HTTP/3 (`Alt-Svc`, UDP on the same address) and its
+script fetches until a fetch comes over HTTP/3, then once more on a new,
+resumed connection, and loads a last page over it. The capture then has a
+`[quic]` section and `captures.jsonl` its QUIC JA4. Browsers move to HTTP/3
+only with a certificate from a public authority, so only on a real server;
+one that does not move after about 15 tries is saved without it.
+`--no-quic` turns this off.
+
 No IP address is written anywhere. Addresses are held in memory only, to let
 each one start `--per-address` captures an hour (20 by default);
-`--max-connections` caps open connections (1024). HTTP/3 is not captured in
-this mode.
+`--max-connections` caps open connections (1024).

@@ -110,6 +110,11 @@ struct Args {
     /// With --serve: new visitors per IP address per hour.
     #[arg(long, default_value_t = 20)]
     per_address: usize,
+    /// With --serve: do not offer HTTP/3. Otherwise each visitor is moved
+    /// onto it by Alt-Svc, like a site does, once the TCP part is captured,
+    /// and its QUIC and HTTP/3 are recorded too (UDP, same address).
+    #[arg(long)]
+    no_quic: bool,
 }
 
 const MAX_HELLO: usize = 64 * 1024;
@@ -214,7 +219,7 @@ fn handle(mut stream: TcpStream, port: u16, config: Option<Arc<ServerConfig>>, t
         let _ = tx.send(Outcome::NotHttp2(name.unwrap_or_else(|| "no ALPN".into())));
         return;
     }
-    let result = h2::serve(&mut tls, &ja4, false, |req| {
+    let result = h2::serve(&mut tls, &ja4, false, None, |req| {
         let _ = tx.send(Outcome::Request(Box::new(req)));
     });
     if let Err(e) = result {
@@ -272,22 +277,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let samples = args.samples.max(1);
     let host = args.host.clone();
     HOST.set(host.clone()).ok();
-    let (config, fingerprint) = if args.tls_only {
-        (None, None)
+    let cert = if args.tls_only {
+        None
     } else if let (Some(cert), Some(key)) = (&args.cert, &args.key) {
-        (Some(tls::server_config_from_pem(cert, key, !args.no_0rtt)?), None)
+        Some(tls::load_pem(cert, key)?)
     } else {
-        let (config, fingerprint) = tls::server_config(&host, !args.no_0rtt)?;
-        (Some(config), Some(fingerprint))
+        Some(tls::generate(&host)?)
     };
-    if let (Some(dir), Some(config)) = (&args.serve, &config) {
-        if let Some(fp) = &fingerprint {
+    let fingerprint = cert.as_ref().and_then(|c| c.sha256.clone());
+    let config = cert.as_ref().map(|c| tls::tcp_config(c, !args.no_0rtt)).transpose()?;
+    if let (Some(dir), Some(cert), Some(config)) = (&args.serve, &cert, &config) {
+        if let (Some(fp), Some(spki)) = (&cert.sha256, &cert.spki) {
             eprintln!("No --cert: visitors will see a certificate warning (SHA-256 {fp}).");
+            eprintln!("For HTTP/3 too, a test Chrome needs --ignore-certificate-errors-spki-list={spki}");
         }
         return serve::run(serve::Options {
             listen: args.listen.clone(),
             dir: dir.clone(),
             config: config.clone(),
+            quic: if args.no_quic { None } else { Some(tls::quic_config(cert)?) },
             max_connections: args.max_connections.max(1),
             per_address: args.per_address.max(1),
         });
@@ -478,8 +486,9 @@ fn run_quic(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let mut quic = quic_profile(&cap, &hellos, args.listen.starts_with('['))?;
+    let ipv6 = args.listen.starts_with('[');
     let Some(out) = &args.out else {
+        let quic = quic_profile(&cap, &hellos, ipv6)?;
         let probe = Profile::from_client_hello(&hellos[0], Meta {
             name: args.name.clone(), browser: args.browser.clone(), version: args.version.clone(),
             platform: args.platform.clone(), user_agent: None, verified: false, notes: None,
@@ -491,23 +500,53 @@ fn run_quic(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut profile = Profile::from_toml(&std::fs::read_to_string(out).map_err(|e| {
         format!("--out {}: {e} (capture the browser without --quic first)", out.display())
     })?)?;
-    // The client sends the same headers over HTTP/3 as over HTTP/2, less
-    // some (Firefox: `te`) and with `alt-used` (Firefox): check it.
-    if let (Some(h), Some(nav)) = (&profile.headers, cap.requests.iter().find(|r| r.path == "/")) {
-        let h3: Vec<&str> =
-            nav.headers.iter().map(|(n, _)| n.as_str()).filter(|n| !n.starts_with(':') && *n != "alt-used").collect();
-        quic.http3.drop_headers =
-            h.navigate.iter().map(|(n, _)| n.as_str()).filter(|n| !h3.contains(n)).map(str::to_string).collect();
-        let h2: Vec<&str> =
-            h.navigate.iter().map(|(n, _)| n.as_str()).filter(|n| h3.contains(n)).collect();
-        if h3 != h2 {
-            eprintln!("note: HTTP/3 page-load header order differs from HTTP/2:\n  h3 {h3:?}\n  h2 {h2:?}");
-        }
-    }
-    profile.quic = Some(quic);
+    profile.quic = Some(quic_section(&cap, profile.headers.as_ref(), ipv6, true)?);
     std::fs::write(out, profile.to_toml())?;
     eprintln!("\nWrote the [quic] section to {}.", out.display());
     Ok(())
+}
+
+/// The `[quic]` section from a capture, with the headers HTTP/3 leaves out
+/// next to `tcp`, the profile's TCP headers.
+pub(crate) fn quic_section(
+    cap: &quic::QuicCapture,
+    tcp: Option<&ja4ke_core::HeaderProfile>,
+    ipv6: bool,
+    verbose: bool,
+) -> Result<ja4ke_core::QuicProfile, Box<dyn std::error::Error>> {
+    let hellos = cap
+        .connections
+        .iter()
+        .map(|c| ClientHello::parse_handshake(&c.client_hello))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut quic = quic_profile(cap, &hellos, ipv6)?;
+    // The page load over HTTP/3: "/" typed (--quic), or --serve's last page,
+    // which a script opens (with cookie and referer, like the TCP second page).
+    let path = |r: &quic::H3Request| r.path.split('?').next().unwrap_or_default().to_string();
+    let nav = cap.requests.iter().find(|r| path(r) == "/" || path(r) == quic::H3_PAGE);
+    if let (Some(h), Some(nav)) = (tcp, nav) {
+        // The client sends the same headers over HTTP/3 as over HTTP/2, less
+        // some (Firefox: `te`) and with `alt-used` (Firefox): check it.
+        let per_request = |n: &str| collect::PER_REQUEST_HEADERS.contains(&n);
+        let h3: Vec<&str> = nav
+            .headers
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .filter(|n| !n.starts_with(':') && *n != "alt-used" && !per_request(n))
+            .collect();
+        let typed: Vec<&str> = h.navigate.iter().map(|(n, _)| n.as_str()).collect();
+        let tcp: Vec<&str> = if path(nav) == "/" || h.navigate_order.is_empty() {
+            typed
+        } else {
+            h.navigate_order.iter().map(String::as_str).filter(|n| !per_request(n)).collect()
+        };
+        quic.http3.drop_headers = tcp.iter().filter(|n| !h3.contains(n)).map(|n| n.to_string()).collect();
+        let h2: Vec<&str> = tcp.iter().copied().filter(|n| h3.contains(n)).collect();
+        if h3 != h2 && verbose {
+            eprintln!("note: HTTP/3 page-load header order differs from HTTP/2:\n  h3 {h3:?}\n  h2 {h2:?}");
+        }
+    }
+    Ok(quic)
 }
 
 /// The `[quic]` section from a capture: the first connection is the fresh

@@ -210,28 +210,42 @@ fn split_headers(flags: u8, payload: &[u8]) -> io::Result<(Option<Priority>, Vec
 /// second page it only reports that the capture is done. With a visitor
 /// `token` (`--serve`), every request carries it, and the POST also reports
 /// `navigator.maxTouchPoints` (an iPad says it is a Mac) and the browser's
-/// full version, which no request header has.
-fn page(ja4: &str, token: Option<&str>) -> String {
+/// full version, which no request header has. With `h3`, the second page,
+/// whose response announces HTTP/3 (Alt-Svc), then fetches until a fetch
+/// comes over HTTP/3, fetches once more on a new (resumed) connection and
+/// loads one last page over it.
+pub fn page(ja4: &str, token: Option<&str>, h3: bool) -> String {
+    use crate::quic::{H3_PAGE, PROBE as H3_PROBE, RESUME as H3_RESUME};
     let (title, note, done) = match token {
         Some(_) => (
             "Thank you for helping ja4ke",
-            "<p>Only this browser's fingerprint is kept: the TLS ClientHello, HTTP/2 \
-             settings and header order. Not your IP address, not cookies, nothing about you.</p>",
+            "<p>Only this browser's fingerprint is kept: its TLS ClientHello, HTTP/2 \
+             and HTTP/3 settings and header order. Not your IP address, not cookies, \
+             nothing about you.</p>",
             // In a '...' JavaScript string: no straight apostrophe.
             "Done, thank you! This browser\u{2019}s fingerprint was recorded. You can close this tab.",
         ),
         None => ("ja4ke captured this browser", "", "Done. You can close this tab."),
     };
     let token = token.unwrap_or_default();
+    let ja4 = if ja4.is_empty() { String::new() } else { format!("<p>JA4: <code>{ja4}</code></p>") };
     format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
          <title>ja4ke capture</title>\
          <body style=\"font-family:system-ui;max-width:40em;margin:3em auto;padding:0 1em\">\
-         <h1>{title}</h1><p>JA4: <code>{ja4}</code></p>{note}\
+         <h1>{title}</h1>{ja4}{note}\
          <p id=s>Capturing fetch() headers&hellip;</p>\
          <script>(async()=>{{const s=document.getElementById('s');\
-         const T='{token}',q=T?'?t='+T:'';\
-         if(location.pathname==='{NEXT_PAGE}'){{s.textContent='{done}';return}}\
+         const T='{token}',H={h3},q=T?'?t='+T:'';\
+         if(location.pathname==='{H3_PAGE}'){{s.textContent='{done}';return}}\
+         if(location.pathname==='{NEXT_PAGE}'){{\
+         if(H){{s.textContent='Capturing HTTP/3...';\
+         const P={{method:'POST',headers:{{'content-type':'application/json'}},body:'{{}}'}};let p='';\
+         for(let i=0;i<15&&p!=='h3';i++){{try{{p=await(await fetch('{H3_PROBE}'+q,P)).text()}}catch(e){{}}\
+         if(p!=='h3')await new Promise(r=>setTimeout(r,800))}}\
+         if(p==='h3'){{await new Promise(r=>setTimeout(r,700));try{{await fetch('{H3_RESUME}'+q)}}catch(e){{}}\
+         location.href='{H3_PAGE}'+q;return}}}}\
+         s.textContent='{done}';return}}\
          await fetch('{FETCH_PROBE}'+q);\
          document.cookie='ja4ke=1; path=/';\
          await new Promise(r=>{{try{{const w=new WebSocket('wss://'+location.host+'{WS_PROBE}'+q,['ja4ke']);\
@@ -244,6 +258,12 @@ fn page(ja4: &str, token: Option<&str>) -> String {
     )
 }
 
+/// One of the page's HTTP/3 fetches (`--serve`), here over HTTP/2.
+fn is_h3_fetch(path: &str) -> bool {
+    let p = path.split('?').next().unwrap_or_default();
+    p == crate::quic::PROBE || p == crate::quic::RESUME
+}
+
 struct Server<'a, S> {
     io: &'a mut S,
     decoder: hpack::Decoder<'static>,
@@ -251,6 +271,8 @@ struct Server<'a, S> {
     ja4: &'a str,
     /// `--serve`: give each new visitor's page load a token.
     mint: bool,
+    /// `--serve` with HTTP/3: the Alt-Svc value announcing it.
+    alt_svc: Option<String>,
 }
 
 impl<S: Read + Write> Server<'_, S> {
@@ -263,14 +285,19 @@ impl<S: Read + Write> Server<'_, S> {
         self.io.flush()
     }
 
-    fn respond(&mut self, stream: u32, status: &str, content_type: &str, body: &[u8]) -> io::Result<()> {
+    /// With `announce`, the response says HTTP/3 is there (Alt-Svc).
+    fn respond(&mut self, stream: u32, status: &str, content_type: &str, body: &[u8], announce: bool) -> io::Result<()> {
         let length = body.len().to_string();
-        let headers: Vec<(&[u8], &[u8])> = vec![
+        let mut headers: Vec<(&[u8], &[u8])> = vec![
             (b":status", status.as_bytes()),
             (b"content-type", content_type.as_bytes()),
             (b"content-length", length.as_bytes()),
             (b"cache-control", b"no-store"),
         ];
+        let alt_svc = self.alt_svc.clone().filter(|_| announce);
+        if let Some(v) = &alt_svc {
+            headers.push((b"alt-svc", v.as_bytes()));
+        }
         let block = self.encoder.encode(headers);
         if body.is_empty() {
             write_frame(self.io, HEADERS, END_HEADERS | END_STREAM, stream, &block)?;
@@ -327,14 +354,21 @@ impl<S: Read + Write> Server<'_, S> {
         if minted {
             token = Some(new_token());
         }
+        // HTTP/3 is announced only once the TCP part is in (the second
+        // page), so the browser does not move to it before.
         match kind {
             RequestKind::Navigate | RequestKind::NavigateNext => {
                 let shown = if self.mint { token.as_deref() } else { None };
-                let body = page(self.ja4, shown);
-                self.respond(stream, "200", "text/html; charset=utf-8", body.as_bytes())?
+                let body = page(self.ja4, shown, self.alt_svc.is_some());
+                let announce = kind == RequestKind::NavigateNext;
+                self.respond(stream, "200", "text/html; charset=utf-8", body.as_bytes(), announce)?
             }
-            RequestKind::Fetch | RequestKind::FetchPost => self.respond(stream, "200", "text/plain", b"ok")?,
-            RequestKind::Other => self.respond(stream, "404", "text/plain", b"")?,
+            RequestKind::Fetch | RequestKind::FetchPost => self.respond(stream, "200", "text/plain", b"ok", false)?,
+            // Not over HTTP/3 yet: say so, and announce it again.
+            RequestKind::Other if self.alt_svc.is_some() && is_h3_fetch(&path) => {
+                self.respond(stream, "200", "text/plain", b"h2", true)?
+            }
+            RequestKind::Other => self.respond(stream, "404", "text/plain", b"", false)?,
         }
         Ok(CapturedRequest { kind, path, pseudo_order, headers, priority, conn: conn.clone(), token, minted })
     }
@@ -343,10 +377,14 @@ impl<S: Read + Write> Server<'_, S> {
 /// Serves one HTTP/2 connection, calling `on_request` for every request after it
 /// has been answered. Returns when the browser closes the connection.
 /// With `mint` (`--serve`), a page load without a visitor token gets a new one.
+/// With `alt_svc`, the second page announces HTTP/3, and the page's HTTP/3
+/// fetches that still come here end the connection, so the next one is new
+/// and may be HTTP/3.
 pub fn serve<S: Read + Write>(
     io: &mut S,
     ja4: &str,
     mint: bool,
+    alt_svc: Option<String>,
     mut on_request: impl FnMut(CapturedRequest),
 ) -> io::Result<()> {
     let mut preface = [0u8; 24];
@@ -363,6 +401,7 @@ pub fn serve<S: Read + Write>(
         encoder: hpack::Encoder::new(),
         ja4,
         mint,
+        alt_svc,
     };
     let mut conn = ConnInfo::default();
     let (mut seen_settings, mut seen_window_update) = (false, false);
@@ -406,7 +445,8 @@ pub fn serve<S: Read + Write>(
                 let (priority, block) = split_headers(flags, &payload)?;
                 if flags & END_HEADERS != 0 {
                     let req = server.request(stream, priority, &block, &conn)?;
-                    let last = req.kind == RequestKind::FetchPost;
+                    let last = req.kind == RequestKind::FetchPost
+                        || server.alt_svc.is_some() && is_h3_fetch(&req.path);
                     on_request(req);
                     if last {
                         return server.close(stream);
@@ -421,7 +461,8 @@ pub fn serve<S: Read + Write>(
                 block.extend_from_slice(&payload);
                 if flags & END_HEADERS != 0 {
                     let req = server.request(s, priority, &block, &conn)?;
-                    let last = req.kind == RequestKind::FetchPost;
+                    let last = req.kind == RequestKind::FetchPost
+                        || server.alt_svc.is_some() && is_h3_fetch(&req.path);
                     on_request(req);
                     if last {
                         return server.close(s);
@@ -519,7 +560,7 @@ mod tests {
     fn records_frames_and_requests() {
         let mut io = Duplex { input: io::Cursor::new(chrome_like_connection()), output: Vec::new() };
         let mut requests = Vec::new();
-        serve(&mut io, "t13d_test", false, |r| requests.push(r)).unwrap();
+        serve(&mut io, "t13d_test", false, None, |r| requests.push(r)).unwrap();
 
         assert_eq!(requests.len(), 2);
         let nav = &requests[0];
@@ -550,7 +591,7 @@ mod tests {
     fn serve_mode_gives_a_new_visitor_a_token() {
         let mut io = Duplex { input: io::Cursor::new(chrome_like_connection()), output: Vec::new() };
         let mut requests = Vec::new();
-        serve(&mut io, "t13d_test", true, |r| requests.push(r)).unwrap();
+        serve(&mut io, "t13d_test", true, None, |r| requests.push(r)).unwrap();
         let token = requests[0].token.clone().unwrap();
         assert!(requests[0].minted && is_token(&token));
         // The page hands it to its script; the fetch() here was sent without it.
@@ -561,7 +602,7 @@ mod tests {
     #[test]
     fn the_done_text_does_not_break_the_script() {
         for token in [None, Some("0123456789abcdef0123456789abcdef")] {
-            let html = page("t13d", token);
+            let html = page("t13d", token, token.is_some());
             let start = html.find("s.textContent='").unwrap() + "s.textContent='".len();
             let text = &html[start..start + html[start..].find("';return").unwrap()];
             assert!(!text.contains('\'') && !text.contains('\\'), "{text}");
@@ -582,7 +623,7 @@ mod tests {
     #[test]
     fn rejects_non_http2() {
         let mut io = Duplex { input: io::Cursor::new(b"GET / HTTP/1.1\r\n\r\n".repeat(2)), output: Vec::new() };
-        let err = serve(&mut io, "", false, |_| {}).unwrap_err();
+        let err = serve(&mut io, "", false, None, |_| {}).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
     }
 }
