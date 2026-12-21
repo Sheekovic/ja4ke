@@ -1,0 +1,5 @@
+/* Profile names in tables stay on one line (no break at "chrome-159-|windows");
+   a table wider than the screen scrolls sideways instead. */
+.md-typeset table:not([class]) code {
+  white-space: nowrap;
+}
