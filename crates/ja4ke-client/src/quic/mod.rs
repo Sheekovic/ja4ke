@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ja4ke_core::profile::{Profile, QuicProfile};
-use ja4ke_core::quic::{is_reserved, write_varint};
+use ja4ke_core::quic::write_varint;
 use quinn_proto::{ConnectionId, IdleTimeout, RandomConnectionIdGenerator, TransportConfig, VarInt};
 
 use crate::error::ClientError;
@@ -257,7 +257,7 @@ impl QuicClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ja4ke_core::quic::parse_transport_parameters;
+    use ja4ke_core::quic::{is_reserved, parse_transport_parameters};
 
     #[test]
     fn transport_parameters_follow_the_profile() {

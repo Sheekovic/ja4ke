@@ -393,7 +393,9 @@ const BUILTIN: &[(&str, &str)] = &[
     ("firefox-162-linux", include_str!("../profiles/firefox-162-linux.toml")),
     ("firefox-162-macos", include_str!("../profiles/firefox-162-macos.toml")),
     ("firefox-162-windows", include_str!("../profiles/firefox-162-windows.toml")),
+    ("opera-142-windows", include_str!("../profiles/opera-142-windows.toml")),
     ("safari-26-ios", include_str!("../profiles/safari-26-ios.toml")),
+    ("safari-26-ipados", include_str!("../profiles/safari-26-ipados.toml")),
     ("safari-26-macos", include_str!("../profiles/safari-26-macos.toml")),
     ("safari-27-macos", include_str!("../profiles/safari-27-macos.toml")),
 ];

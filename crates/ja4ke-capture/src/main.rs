@@ -450,7 +450,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             let essentials = navigate.is_some() && fetch.is_some() && !hellos.is_empty();
             if essentials && deadline.is_none() {
-                deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(5));
+                // The page waits up to 3 s on the WebSocket before the POST,
+                // and a slow machine (a CI runner) needs more than 5 s in all.
+                deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
             }
             essentials && fetch_post.is_some() && navigate_next.is_some()
         };
@@ -850,7 +852,7 @@ fn quic_profile(
     let fixed_version_order = params(hello).iter().any(|(id, v)| *id == 0x11 && v.len() > 12);
     let dcid_lens: Vec<usize> = cap.connections.iter().map(|c| c.dcid_len).collect();
     // Lengths that differ, or neqo (the stack with SNI slicing), which picks
-    // max(8, 5 + (b & b >> 4)) for a random byte b: 8 most of the time, so a
+    // max(8, 5 + (b & b >> 4)) for a random byte b: 8 a little over half the time, so a
     // short capture can see 8 every time.
     let random_dcid_len = dcid_lens.iter().any(|&l| l != dcid_lens[0]) || sni_slicing;
     let grease_frame = cap.control_frames.iter().find(|(t, _)| is_reserved_h3(*t));
@@ -879,7 +881,8 @@ fn quic_profile(
     });
     Ok(ja4ke_core::QuicProfile {
         version: first.version,
-        dcid_len: dcid_lens.iter().copied().min().unwrap_or(first.dcid_len) as u8,
+        // neqo's floor is 8 whatever a few connections happened to draw.
+        dcid_len: if sni_slicing { 8 } else { dcid_lens.iter().copied().min().unwrap_or(first.dcid_len) as u8 },
         random_dcid_len,
         scid_len: first.scid_len as u8,
         initial_size: (size + if ipv6 { 20 } else { 0 }) as u16,

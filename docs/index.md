@@ -27,6 +27,8 @@ with ja4ke.Session("chrome-159-windows") as s:
 | `brave-159-windows` | Brave 1.101.67 (Chromium 159) |
 | `firefox-162-windows` | Firefox 162.0.1 |
 | `safari-26-macos` | Safari 26 on macOS, HTTP/3 included |
+| `safari-26-ipados` | Safari 26.2 on iPadOS 26.2 (iPad simulator), HTTP/3 included |
+| `opera-142-windows` | Opera 142.0.6098.45 (Chromium 159), HTTP/3 included |
 | `safari-27-macos` | Safari 27.2 on macOS 26 (GitHub runner), HTTP/3 included |
 | `safari-26-ios` | Safari 26.2 on iOS 26.2 (iOS Simulator), HTTP/3 included |
 | `chrome-159-linux`, `chrome-159-macos` | Chrome 159 on Linux and macOS (GitHub runners) |
