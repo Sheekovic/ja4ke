@@ -127,9 +127,13 @@ jobs:
           args: --release --out dist -i python3.14t
           before-script-linux: dnf install -y cmake clang clang-libs git perl
       - uses: PyO3/maturin-action@v1
-        if: runner.os != 'Linux'
+        if: runner.os == 'Windows'
         env:
           LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        with:
+          args: --release --out dist -i python3.14t
+      - uses: PyO3/maturin-action@v1
+        if: runner.os == 'macOS'
         with:
           args: --release --out dist -i python3.14t
       - name: Test on 3.14t, GIL off

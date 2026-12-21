@@ -170,9 +170,23 @@ def browse(
     strict_version: bool = True,
 ) -> BrowseResult:
     profile = session.profile
-    exe = find_browser(profile.browser, executable)
     if until not in ("load", "domcontentloaded", "networkidle"):
         raise ValueError('until must be "load", "domcontentloaded" or "networkidle"')
+    # Everything that can be refused is checked before anything is created.
+    proxy_arg = None
+    auth = None
+    if session.proxy:
+        p = urlsplit(session.proxy)
+        scheme = {"http": "http", "https": "https", "socks5": "socks5", "socks5h": "socks5"}.get(p.scheme)
+        if scheme is None:
+            raise BrowseError(f"the browser cannot use a {p.scheme}:// proxy")
+        if p.username and scheme == "socks5":
+            raise BrowseError("Chrome cannot use a SOCKS proxy with a user name and password")
+        proxy_arg = f"--proxy-server={scheme}://{p.hostname}:{p.port}"
+        if p.username:
+            from urllib.parse import unquote
+            auth = (unquote(p.username), unquote(p.password or ""))
+    exe = find_browser(profile.browser, executable)
 
     port = _free_port()
     data_dir = tempfile.mkdtemp(prefix="ja4ke-browse-")
@@ -187,18 +201,8 @@ def browse(
         "--no-default-browser-check",
         "--disable-search-engine-choice-screen",
     ]
-    auth = None
-    if session.proxy:
-        p = urlsplit(session.proxy)
-        scheme = {"http": "http", "https": "https", "socks5": "socks5", "socks5h": "socks5"}.get(p.scheme)
-        if scheme is None:
-            raise BrowseError(f"the browser cannot use a {p.scheme}:// proxy")
-        if p.username and scheme == "socks5":
-            raise BrowseError("Chrome cannot use a SOCKS proxy with a user name and password")
-        args.append(f"--proxy-server={scheme}://{p.hostname}:{p.port}")
-        if p.username:
-            from urllib.parse import unquote
-            auth = (unquote(p.username), unquote(p.password or ""))
+    if proxy_arg:
+        args.append(proxy_arg)
     if headless:
         args.append("--headless=new")
     args.append("about:blank")
