@@ -56,6 +56,32 @@ Open the page it prints, and the tool records:
 
 New browser version out today? It can be supported today, by anyone.
 
+## Every major browser, on every platform
+
+16 profiles out of the box, each one captured from the real browser on that
+platform, desktop and mobile:
+
+| Browser | Windows | macOS | Linux | Android | iPhone / iPad |
+|---|---|---|---|---|---|
+| **Chrome** | `chrome-159-windows` | `chrome-159-macos` | `chrome-159-linux` | `chrome-157-android` | |
+| **Firefox** | `firefox-162-windows` | `firefox-162-macos` | `firefox-162-linux` | `firefox-162-android` | |
+| **Safari** | | `safari-26-macos`<br>`safari-27-macos` | | | `safari-26-ios`<br>`safari-26-ipados` |
+| **Edge** | `edge-159-windows` | | | | |
+| **Brave** | `brave-159-windows` | | | | |
+| **Opera** | `opera-142-windows` | | | | |
+| **Samsung Internet** | | | | `samsung-31-android` | |
+
+Every one of them speaks **HTTP/3** with the browser's own QUIC fingerprint, except
+Samsung Internet (HTTP/2). A weekly job captures the current browsers again on
+GitHub's runners (real windows, Xcode's iOS simulator, the Android emulator) and
+flags any change, so the profiles keep up with browser updates.
+
+```python
+s = ja4ke.Session("safari-26-ios")         # an iPhone
+s = ja4ke.Session("samsung-31-android")    # a Galaxy phone's browser
+print(ja4ke.builtin_profiles())             # all of them
+```
+
 ## Proof, not promises
 
 Every built-in profile was captured from the real browser, then checked two ways:
@@ -87,7 +113,7 @@ key shares (X25519MLKEM768), Firefox's delegated credentials, Safari's duplicate
 signature algorithm and legacy 3DES ciphers. All of it is sent exactly as the
 browser sends it, and the test suite fails if any field drifts.
 
-Over **HTTP/3** the profiles send the browser's QUIC fingerprint too:
+Over **HTTP/3** the profiles (all but Samsung Internet) send the browser's QUIC fingerprint too:
 JA4 `q13d0312h3_55b375c5d22e_178839b6cec1` for Chrome (as
 [quic.browserleaks.com](https://quic.browserleaks.com) reports it for both),
 `q13d0315h3_55b375c5d22e_dc5437974b47` for Firefox and
@@ -100,7 +126,8 @@ transport parameters, connection ID lengths, Initial size, packet layout
 - 🧬 **Exact TLS fingerprints** on a patched BoringSSL, the TLS library Chrome itself uses
 - ⚡ **HTTP/2** with the browser's SETTINGS, priorities and frame order, plus HTTP/1.1
   with the browser's 6 connections per host
-- 🚀 **HTTP/3 over QUIC** after `Alt-Svc`, exactly like Chrome, with its QUIC fingerprint
+- 🚀 **HTTP/3 over QUIC** after `Alt-Svc`, exactly like the browser: Chrome's, Firefox's
+  and Safari's own QUIC fingerprints
 - 🍪 **A real session**: cookie jar (save/load as JSON), redirects, connection reuse,
   TLS session resumption on later connections
 - 📡 **Streaming** bodies, downloads to disk, server-sent events, file uploads
@@ -170,8 +197,11 @@ asyncio.run(main())
 ## Install
 
 ```
-pip install ja4ke
+pip install -U ja4ke
 ```
+
+`-U` (`--upgrade`) also updates an older ja4ke you already have: new browser
+profiles ship with each release, so stay on the latest.
 
 Wheels for Linux (x86_64 and aarch64; `manylinux_2_28`: Ubuntu 20.04+, Debian 11+,
 RHEL 8+, and `musllinux_1_2`: Alpine), Windows (x64 and ARM64) and macOS (Apple
@@ -184,8 +214,8 @@ the server: no Rust, no BoringSSL, no browser.
 
 **The most valuable contribution takes 2 minutes and no code: capture a browser.**
 Every browser, version and platform is a new profile, and you probably have one we
-don't: Chrome on Android or macOS, Safari on iPhone, Opera, Samsung Internet,
-Edge or Brave on another OS, a beta channel...
+don't: Chrome on a real phone, Edge, Brave or Opera on macOS or Linux, Vivaldi,
+DuckDuckGo, Yandex, a beta or Canary channel, an older version still in use...
 
 1. Build the capture tool (`cargo build --release -p ja4ke-capture`; it needs only
    Rust, not BoringSSL), then run it:
@@ -207,8 +237,8 @@ DNS that maps it back to the IP.
 
 - 🐛 **Found a site where ja4ke gets blocked but the real browser doesn't?** Open an
   issue with the profile and what you saw. That's how fingerprint gaps get found.
-- 🧪 **Code**: HTTP/3 for Safari (needs a Mac), more JA4 variants (JA4H,
-  JA4X). Check the roadmap below.
+- 🧪 **Code**: HTTP/3 for Samsung Internet, more JA4 variants (JA4H, JA4X).
+  Check the roadmap below.
 - 📖 **Docs and examples**: recipes for scrapers, API clients, test harnesses.
 
 ## How it works
