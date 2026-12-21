@@ -1,6 +1,6 @@
 ---
 name: ja4ke
-description: Write Python code that fetches web pages, APIs, streams, WebSockets or HTTP/3 with ja4ke, an HTTP client that looks exactly like a real Chrome, Edge, Brave, Firefox or Safari (TLS ClientHello, HTTP/2, HTTP/3, header order, cookies). Use when the user wants to scrape or automate a site that blocks requests/httpx/curl_cffi/tls-client, needs browser-grade TLS/JA4 fingerprints, per-session proxies, persistent browser-like sessions on a server without a GPU or browser, or a JavaScript challenge solved once in a real browser and then continued over plain HTTP.
+description: Write Python code that fetches web pages, APIs, streams, WebSockets or HTTP/3 with ja4ke, an HTTP client that looks exactly like a real Chrome, Edge, Brave, Opera, Firefox, Safari or Samsung Internet, on desktop (Windows, macOS, Linux) or mobile (Android, iPhone, iPad) (TLS ClientHello, HTTP/2, HTTP/3, header order, cookies). Use when the user wants to scrape or automate a site that blocks requests/httpx/curl_cffi/tls-client, needs browser-grade TLS/JA4 fingerprints, per-session proxies, persistent browser-like sessions on a server without a GPU or browser, or a JavaScript challenge solved once in a real browser and then continued over plain HTTP.
 ---
 
 # ja4ke
@@ -12,8 +12,11 @@ and values, and the browser's cookie, redirect and `sec-fetch-*` rules. No
 browser runs for normal requests.
 
 ```bash
-pip install ja4ke
+pip install -U ja4ke
 ```
+
+(`-U` also upgrades an older install: new browser profiles ship with each
+release.)
 
 Wheels exist for Windows, macOS and Linux (glibc and musl, x86-64 and arm64),
 Python 3.9+. Nothing else to install.
@@ -29,10 +32,35 @@ with ja4ke.Session("chrome-159-windows") as s:
     data = s.get("https://example.com/api/items", referer="https://example.com/").json()
 ```
 
-`ja4ke.builtin_profiles()` lists the profiles. The usual choices are
-`chrome-159-windows`, `edge-159-windows`, `brave-159-windows`,
-`firefox-162-windows` and `safari-26-macos`. Pick one per identity and keep
-it: a session that changes browser mid-way is suspicious.
+`ja4ke.builtin_profiles()` lists the profiles, each captured from the real
+browser on that platform:
+
+| Browser | Windows | macOS | Linux | Android | iPhone / iPad |
+|---|---|---|---|---|---|
+| Chrome | `chrome-159-windows` | `chrome-159-macos` | `chrome-159-linux` | `chrome-157-android` | |
+| Firefox | `firefox-162-windows` | `firefox-162-macos` | `firefox-162-linux` | `firefox-162-android` | |
+| Safari | | `safari-26-macos`, `safari-27-macos` | | | `safari-26-ios`, `safari-26-ipados` |
+| Edge | `edge-159-windows` | | | | |
+| Brave | `brave-159-windows` | | | | |
+| Opera | `opera-142-windows` | | | | |
+| Samsung Internet | | | | `samsung-31-android` | |
+
+How to choose:
+
+- **Default**: `chrome-159-windows`, the most common browser on the web.
+- **Match the story the traffic tells.** A mobile site, an app's web API or a
+  mobile proxy (4G/5G IPs) wants a phone: `chrome-157-android`,
+  `safari-26-ios` or `samsung-31-android`. A desktop or datacenter proxy
+  fits a desktop profile better than a phone.
+- **A site that blocks Chrome-like clients** can be tried with Firefox
+  (`firefox-162-windows`) or Safari (`safari-26-macos`), whose TLS stacks
+  are not Chromium's and give a different JA4.
+- **HTTP/3**: every profile has the browser's QUIC fingerprint except
+  `samsung-31-android`, which stays on HTTP/2.
+- `chrome-baseline` is an uncaptured fallback; do not pick it.
+
+Pick one per identity and keep it: a session that changes browser mid-way is
+suspicious.
 
 ## Rules that keep the disguise intact
 
@@ -68,7 +96,7 @@ s = ja4ke.Session(
     locale="en-GB",
     headers={"x-app": "1"},  # added to every request
     auth=("user", "pass"),   # or ja4ke.BasicAuth / ja4ke.BearerAuth
-    http3="auto",          # "auto" (after Alt-Svc, like Chrome) | "always" | "off"
+    http3="auto",          # "auto" (after Alt-Svc, like the browser) | "always" | "off"
 )
 s.get(url, params={"q": "x"})
 s.post(url, data={"a": "1"})                    # form
@@ -132,8 +160,10 @@ Pick the lightest tool that works:
    res = s.browse("https://example.com/", until="networkidle")  # or until_cookie="cf_clearance"
    r = s.get("https://example.com/account")   # carries the browser's cookies
    ```
-   It needs the profile's browser (Chrome, Edge, Brave or Opera, same major
-   version unless `strict_version=False`) installed on the machine. It goes
+   It needs the profile's browser installed on the machine: a desktop
+   Chromium profile (Chrome, Edge, Brave or Opera, same major version unless
+   `strict_version=False`); Firefox, Safari and the mobile profiles have no
+   `browse()` yet. It goes
    through the session's proxy. `headless=True` works on servers without a
    display; the user agent and client hints are then corrected from the
    profile. Use it once per identity, not per request. With a proxy, pass
@@ -162,7 +192,9 @@ s = ja4ke.Session(custom)
 A new browser version is captured from the real browser, not guessed:
 `python scripts/capture.py chrome --quic --out chrome-160-windows.toml`
 (from the ja4ke repository; it starts the browser itself, `--quic` adds the
-HTTP/3 layer). Compare with `--compare crates/ja4ke-core/profiles`.
+HTTP/3 layer). Phones: `--android-emulator` (Chrome, Firefox or Samsung
+Internet in a running Android emulator) and `safari --ios-simulator` (Xcode,
+on a throwaway Mac). Compare with `--compare crates/ja4ke-core/profiles`.
 
 ## Checking the fingerprint
 

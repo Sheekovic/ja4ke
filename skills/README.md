@@ -1,8 +1,8 @@
 # AI skills
 
 `ja4ke/SKILL.md` teaches an AI coding assistant to use ja4ke well: which
-profile to pick, the rules that keep requests looking like the browser,
-streaming, WebSockets, HTTP/3, and the ladder for pages that need JavaScript
+of the 16 desktop and mobile profiles to pick, the rules that keep requests
+looking like the browser, streaming, WebSockets, HTTP/3, and the ladder for pages that need JavaScript
 (`run_js`, then `Session.browse`).
 
 It follows the Agent Skills format (a folder with a
