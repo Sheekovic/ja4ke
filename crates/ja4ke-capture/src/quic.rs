@@ -63,6 +63,10 @@ pub struct QuicCapture {
     pub settings: Vec<(u64, u64)>,
     /// Frames on the control stream, in order: (type, payload).
     pub control_frames: Vec<(u64, Vec<u8>)>,
+    /// PRIORITY_UPDATE payloads from the later connections' control streams:
+    /// when the first connection carried no request (it timed out, say), the
+    /// browser's priorities show up only there.
+    pub later_priority_updates: Vec<Vec<u8>>,
     pub requests: Vec<H3Request>,
     pub alpn: Option<String>,
 }
@@ -242,6 +246,9 @@ async fn read_uni(mut recv: quinn::RecvStream, out: Arc<Mutex<QuicCapture>>, fir
     }
     while let Some((t, payload)) = read_frame(&mut recv, &mut buf).await {
         if !first_conn {
+            if t == 0xf0700 {
+                out.lock().unwrap().later_priority_updates.push(payload);
+            }
             continue;
         }
         let mut o = out.lock().unwrap();

@@ -35,8 +35,10 @@ jobs:
           - { os: macos-15, browser: chrome, id: chrome-macOS }
           - { os: macos-15, browser: firefox, id: firefox-macOS }
           # Safari has no throwaway profile: the runner is the throwaway machine.
-          - { os: macos-15, browser: safari, id: safari-macOS, extra: --throwaway-machine }
+          # Safari's TLS comes from the OS: macOS 26, as the built-in profile.
+          - { os: macos-26, browser: safari, id: safari-macOS, extra: --throwaway-machine }
           - { os: macos-15, browser: safari, id: safari-iOS, extra: --throwaway-machine --ios-simulator }
+          - { os: macos-15, browser: safari, id: safari-iPadOS, extra: --throwaway-machine --ios-simulator ipad }
           - { os: windows-latest, browser: chrome, id: chrome-Windows }
           - { os: windows-latest, browser: firefox, id: firefox-Windows }
           - { os: windows-latest, browser: edge, id: edge-Windows }
@@ -66,10 +68,11 @@ jobs:
             macOS-chrome) brew install --cask --force google-chrome ;;
             macOS-firefox) brew install --cask --force firefox ;;
             Windows-opera)
-              # Opera's own installer, from opera.com.
-              curl -sSL -o "$RUNNER_TEMP/opera.exe" "https://net.geo.opera.com/opera/stable/windows"
-              "$RUNNER_TEMP/opera.exe" --silent --allusers=1 --launchopera=0 --setdefaultbrowser=0
-              for i in $(seq 60); do [ -e "/c/Program Files/Opera/launcher.exe" ] && break; sleep 5; done ;;
+              # Opera's installer from opera.com, through Chocolatey.
+              choco install opera -y --no-progress
+              exe=$(ls "/c/Program Files/Opera/launcher.exe" "$LOCALAPPDATA/Programs/Opera/launcher.exe" 2>/dev/null | head -1)
+              [ -n "$exe" ] || { echo "Opera's launcher.exe not found"; exit 1; }
+              echo "EXE=$(cygpath -w "$exe")" >> "$GITHUB_ENV" ;;
             *) echo "using the runner's ${{ matrix.browser }} (kept current by the image)" ;;
           esac
       - name: Capture and compare with the newest built-in profile

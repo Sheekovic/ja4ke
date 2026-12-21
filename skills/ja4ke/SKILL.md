@@ -132,7 +132,7 @@ Pick the lightest tool that works:
    res = s.browse("https://example.com/", until="networkidle")  # or until_cookie="cf_clearance"
    r = s.get("https://example.com/account")   # carries the browser's cookies
    ```
-   It needs the profile's browser (Chrome, Edge or Brave, same major
+   It needs the profile's browser (Chrome, Edge, Brave or Opera, same major
    version unless `strict_version=False`) installed on the machine. It goes
    through the session's proxy. `headless=True` works on servers without a
    display; the user agent and client hints are then corrected from the

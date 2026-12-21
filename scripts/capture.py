@@ -100,10 +100,13 @@ def browser_version(exe: str) -> str:
 
 
 IOS = False  # set by --ios-simulator
+DEVICE = "iPhone"  # or iPad: --ios-simulator ipad
 
 
 def platform_name() -> str:
-    return "ios" if IOS else "windows" if WIN else "macos" if MAC else "linux"
+    if IOS:
+        return "ipados" if DEVICE == "iPad" else "ios"
+    return "windows" if WIN else "macos" if MAC else "linux"
 
 
 def capture_bin(given: str | None) -> str:
@@ -187,15 +190,16 @@ def main() -> int:
     ap.add_argument("--headless", action="store_true",
                     help="headless browser: TLS, HTTP/2 and header order are right, but the "
                          "user agent and sec-ch-ua say Headless")
-    ap.add_argument("--ios-simulator", action="store_true",
-                    help="Safari: capture Safari in the newest iPhone simulator (Xcode) instead")
+    ap.add_argument("--ios-simulator", nargs="?", const="iphone", choices=["iphone", "ipad"],
+                    help="Safari: capture Safari in the newest iPhone (or iPad) simulator (Xcode) instead")
     ap.add_argument("--throwaway-machine", action="store_true",
                     help="Safari: allowed to trust the capture certificate system-wide and to quit "
                          "Safari (it has no throwaway profile). Only on a disposable machine.")
     args = ap.parse_args()
 
-    global IOS
-    IOS = args.ios_simulator
+    global IOS, DEVICE
+    IOS = bool(args.ios_simulator)
+    DEVICE = "iPad" if args.ios_simulator == "ipad" else "iPhone"
     if args.browser == "safari" and not args.throwaway_machine:
         raise SystemExit("safari: pass --throwaway-machine (it trusts the capture certificate "
                          "system-wide and quits Safari; only on a disposable machine)")
@@ -363,7 +367,7 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
 
 
 def ios_simulator() -> tuple[str, str]:
-    """The newest available iPhone simulator: (udid, iOS version)."""
+    """The newest available iPhone (or iPad) simulator: (udid, iOS version)."""
     import json
 
     data = json.loads(subprocess.run(["xcrun", "simctl", "list", "devices", "available", "-j"],
@@ -375,10 +379,10 @@ def ios_simulator() -> tuple[str, str]:
             continue
         v = (int(m.group(1)), int(m.group(2)))
         for d in devices:
-            if d["name"].startswith("iPhone") and (best is None or v > best[0]):
+            if d["name"].startswith(DEVICE) and (best is None or v > best[0]):
                 best = (v, d["udid"])
     if best is None:
-        raise SystemExit("no iPhone simulator; install one with Xcode")
+        raise SystemExit(f"no {DEVICE} simulator; install one with Xcode")
     return best[1], f"{best[0][0]}.{best[0][1]}"
 
 

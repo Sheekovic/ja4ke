@@ -3,7 +3,7 @@
 Status:
 
 - **Built:** `ja4ke.run_js` (QuickJS) and `Session.browse` (browser handoff) for
-  Chrome, Edge and Brave.
+  Chrome, Edge, Brave and Opera.
 - **Planned:** the browser pool, and Firefox handoff over WebDriver BiDi.
 
 ## Use it
@@ -18,7 +18,7 @@ r.url, r.html, r.cookies, r.local_storage, r.browser_version
 items = s.get("https://example.com/api/items")               # ja4ke, with its cookies
 ```
 
-- The browser is the profile's own (Chrome, Edge or Brave), found in its usual
+- The browser is the profile's own (Chrome, Edge, Brave or Opera), found in its usual
   install folder or given by `executable=`. It must be the profile's major
   version, or `browse()` refuses (`strict_version=False` to allow it).
 - It uses the session's proxy (`http`, `https`, `socks5`; a user name and

@@ -70,17 +70,24 @@ the outside.
 | `brave-159-windows` | `t13d1516h2_8daaf6152771_806a8c22fdea` | `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p` | ✅ identical |
 | `firefox-162-windows` | `t13d1517h2_8daaf6152771_3cbfd9057e0d` | `1:65536;2:0;4:131072;5:16384\|12517377\|0\|m,p,a,s` | ✅ identical |
 | `safari-26-macos` | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `2:0;3:100;4:2097152;9:1\|10420225\|0\|m,s,a,p` | ✅ identical |
+| `safari-26-ios` | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `2:0;3:100;4:2097152;9:1\|10420225\|0\|m,s,a,p` | ✅ identical |
+
+Chrome and Firefox also come as `chrome-159-linux`, `chrome-159-macos`,
+`firefox-162-linux` and `firefox-162-macos`: the same TLS and HTTP/2, with that
+OS's user agent and client hints.
 
 Not "close enough": Chrome's shuffled extension order, GREASE values, post-quantum
 key shares (X25519MLKEM768), Firefox's delegated credentials, Safari's duplicate
 signature algorithm and legacy 3DES ciphers. All of it is sent exactly as the
 browser sends it, and the test suite fails if any field drifts.
 
-Over **HTTP/3** the Chromium profiles send the browser's QUIC fingerprint too:
+Over **HTTP/3** the profiles send the browser's QUIC fingerprint too:
 JA4 `q13d0312h3_55b375c5d22e_178839b6cec1` for Chrome (as
 [quic.browserleaks.com](https://quic.browserleaks.com) reports it for both),
-the same transport parameters, connection ID lengths, Initial size, "chaos
-protection" frame layout and HTTP/3 SETTINGS.
+`q13d0315h3_55b375c5d22e_dc5437974b47` for Firefox and
+`q13d0311h3_55b375c5d22e_f2a83c8e78ae` for Safari on iOS, with the same
+transport parameters, connection ID lengths, Initial size, packet layout
+(Chrome's "chaos protection", Firefox's SNI slicing) and HTTP/3 SETTINGS.
 
 ## What you get
 
@@ -273,14 +280,15 @@ welcome.
 - [x] Daily tests against public fingerprinting services
 - [x] Daily tests against sites behind Akamai, Cloudflare, DataDome, HUMAN and Kasada, compared with the real Chrome on the same machine (`scripts/protected_sites.py`)
 - [x] A pull request with each new browser version's profile, from the weekly capture (`scripts/add_profile.py`)
+- [x] Chrome and Firefox on Linux and macOS, Safari on iOS (iOS Simulator), captured by the workflow on GitHub's runners
+- [x] HTTP/3 for Safari (iOS), moved onto QUIC by `Alt-Svc` as a site does
 - [x] Fuzzing for the ClientHello, HTTP/1.1, WebSocket, decoding and profile parsers
 - [x] Documentation site, with a generated API reference
 - [x] An AI skill for coding assistants
 
 **Still to do** (**[you can help](#help-ja4ke-support-every-browser)**: one capture is enough for a browser)
 
-- [ ] Chrome and Firefox on macOS and Linux (the weekly capture now opens a pull request with them; each needs a review)
-- [ ] Browsers that need a device to capture: Chrome and Firefox on Android, Safari on iOS and iPadOS, Samsung Internet
+- [ ] Browsers that need a device to capture: Chrome and Firefox on Android, Samsung Internet, Safari on iPadOS
 - [ ] Opera (not on GitHub's runners, so it needs one capture from a user)
 - [ ] HTTP/3 for Safari profiles (capture its QUIC layer; needs a Mac)
 

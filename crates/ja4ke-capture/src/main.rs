@@ -860,7 +860,9 @@ fn quic_profile(
         .control_frames
         .iter()
         .filter(|(t, _)| *t == 0xf0700)
-        .map(|(_, p)| {
+        .map(|(_, p)| p)
+        .chain(&cap.later_priority_updates)
+        .map(|p| {
             let mut at = 0;
             let _ = read_varint(p, &mut at);
             String::from_utf8_lossy(&p[at.min(p.len())..]).into_owned()

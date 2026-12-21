@@ -1,0 +1,180 @@
+# Firefox 162.0 on macOS 15 (GitHub runner), captured with scripts/capture.py
+# --quic by the capture workflow on 2026-12-21, HTTP/3 included (neqo).
+
+[meta]
+name = "firefox-162-macos"
+browser = "firefox"
+version = "162"
+platform = "macos"
+user_agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0"
+verified = true
+notes = "TLS, HTTP/2 and headers captured with ja4ke-capture."
+
+[tls]
+cipher_suites = [
+    0x1301, 0x1303, 0x1302, 0xc02b, 0xc02f, 0xcca9, 0xcca8, 0xc02c,
+    0xc030, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
+]
+extensions = [
+    0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0023, 0x0010, 0x0005,
+    0x0022, 0x0012, 0x0033, 0x002b, 0x000d, 0x002d, 0x001c, 0x001b,
+    0xfe0d,
+]
+permute_extensions = false
+supported_groups = [0x11ec, 0x001d, 0x0017, 0x0018, 0x0019]
+key_share_groups = [0x11ec, 0x001d, 0x0017]
+signature_algorithms = [
+    0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501,
+    0x0601, 0x0203, 0x0201,
+]
+supported_versions = [0x0304, 0x0303]
+alpn = ["h2", "http/1.1"]
+alps_protocols = []
+ec_point_formats = [0x00]
+psk_key_exchange_modes = [0x01]
+cert_compression_algorithms = [0x0001, 0x0002, 0x0003]
+delegated_credentials = [0x0403, 0x0503, 0x0603, 0x0203]
+record_size_limit = 16385
+
+[tls.resumption]
+early_data = true
+drops_session_ticket = true
+extensions = [
+    0x0000, 0x0017, 0xff01, 0x000a, 0x000b, 0x0010, 0x0005, 0x0022,
+    0x0012, 0x0033, 0x002a, 0x002b, 0x000d, 0x002d, 0x001c, 0x001b,
+    0xfe0d, 0x0029,
+]
+
+[http2]
+settings = [[1, 65536], [2, 0], [4, 131072], [5, 16384]]
+window_update = 12517377
+pseudo_header_order = [":method", ":path", ":authority", ":scheme"]
+headers_priority = { weight = 42, depends_on = 0, exclusive = false }
+
+[headers]
+navigate = [
+    ["user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0"],
+    ["accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"],
+    ["accept-language", "en-US,en;q=0.9"],
+    ["accept-encoding", "gzip, deflate, br, zstd"],
+    ["upgrade-insecure-requests", "1"],
+    ["sec-fetch-dest", "document"],
+    ["sec-fetch-mode", "navigate"],
+    ["sec-fetch-site", "none"],
+    ["sec-fetch-user", "?1"],
+    ["priority", "u=0, i"],
+    ["te", "trailers"],
+]
+fetch = [
+    ["user-agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0"],
+    ["accept", "*/*"],
+    ["accept-language", "en-US,en;q=0.9"],
+    ["accept-encoding", "gzip, deflate, br, zstd"],
+    ["sec-fetch-dest", "empty"],
+    ["sec-fetch-mode", "cors"],
+    ["sec-fetch-site", "same-origin"],
+    ["te", "trailers"],
+]
+navigate_order = [
+    "user-agent", "accept", "accept-language", "accept-encoding",
+    "referer", "cookie", "upgrade-insecure-requests", "sec-fetch-dest",
+    "sec-fetch-mode", "sec-fetch-site", "priority", "te",
+]
+fetch_order = [
+    "user-agent", "accept", "accept-language", "accept-encoding",
+    "referer", "content-type", "content-length", "origin",
+    "cookie", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site",
+    "te",
+]
+
+[websocket]
+alpn = ["http/1.1"]
+drop_extensions = [0x001b]
+early_data = false
+headers = [
+    ["Host", "{host}"],
+    ["User-Agent", "{user-agent}"],
+    ["Accept", "*/*"],
+    ["Accept-Language", "{accept-language}"],
+    ["Accept-Encoding", "gzip, deflate, br, zstd"],
+    ["Sec-WebSocket-Version", "13"],
+    ["Origin", "{origin}"],
+    ["Sec-WebSocket-Protocol", "{protocols}"],
+    ["Sec-WebSocket-Extensions", "permessage-deflate"],
+    ["Sec-WebSocket-Key", "{key}"],
+    ["Connection", "Upgrade"],
+    ["Cookie", "{cookie}"],
+    ["Sec-Fetch-Dest", "empty"],
+    ["Sec-Fetch-Mode", "websocket"],
+    ["Sec-Fetch-Site", "{sec-fetch-site}"],
+    ["Pragma", "no-cache"],
+    ["Cache-Control", "no-cache"],
+    ["Upgrade", "websocket"],
+]
+
+[quic]
+version = 1
+dcid_len = 8
+scid_len = 3
+initial_size = 1252
+chaos_protection = false
+sni_slicing = true
+zero_padding = true
+fixed_version_order = true
+permute_transport_parameters = false
+google_initial_rtt = false
+transport_parameters = [
+    { id = 0x0001, int = 30000 }, # max_idle_timeout
+    { id = 0x0004, int = 25165824 }, # initial_max_data
+    { id = 0x0005, int = 12582912 }, # initial_max_stream_data_bidi_local
+    { id = 0x0006, int = 1048576 }, # initial_max_stream_data_bidi_remote
+    { id = 0x0007, int = 1048576 }, # initial_max_stream_data_uni
+    { id = 0x0008, int = 100 }, # initial_max_streams_bidi
+    { id = 0x0009, int = 100 }, # initial_max_streams_uni
+    { id = 0x000b, int = 20 }, # max_ack_delay
+    { id = 0x000e, int = 8 }, # active_connection_id_limit
+    { id = 0x000f, hex = "0c4151" }, # initial_source_connection_id
+    { id = 0x0011, hex = "000000011afa3a2a6b3343cf00000001" }, # version_information
+    { id = 0x001d, hex = "" }, # reset_stream_at
+    { id = 0xff02de1a, int = 1000 }, # min_ack_delay
+    { id = 0x0020, int = 65535 }, # max_datagram_frame_size
+]
+
+[quic.tls]
+cipher_suites = [0x1301, 0x1303, 0x1302]
+extensions = [
+    0x0005, 0xff01, 0x001c, 0x001b, 0x000a, 0x000d, 0x0022, 0x0017,
+    0x0000, 0x0033, 0x002d, 0x0010, 0x002b, 0x0039, 0xfe0d,
+]
+permute_extensions = true
+permute_keep_last = [0x0039, 0xfe0d]
+supported_groups = [0x11ec, 0x001d, 0x0017, 0x0018, 0x0019]
+key_share_groups = [0x11ec, 0x001d, 0x0017]
+signature_algorithms = [
+    0x0403, 0x0503, 0x0603, 0x0203, 0x0804, 0x0805, 0x0806, 0x0401,
+    0x0501, 0x0601, 0x0201,
+]
+supported_versions = [0x0304]
+alpn = ["h3"]
+alps_protocols = []
+ec_point_formats = []
+psk_key_exchange_modes = [0x01]
+cert_compression_algorithms = [0x0001, 0x0003, 0x0002]
+delegated_credentials = [0x0403, 0x0503, 0x0603, 0x0203]
+record_size_limit = 16385
+
+[quic.tls.resumption]
+early_data = true
+drops_session_ticket = false
+extensions = []
+
+[quic.http3]
+settings = [[0x1, 65536], [0x7, 20], [0x2b603742, 0], [0xffd277, 1], [0x33, 1], [0x8, 1]]
+grease_frame = true
+grease_frame_n_bits = 57
+grease_frame_max_len = 7
+priority_update = true
+compact_priority_update = true
+alt_used = true
+drop_headers = ["te"]
+pseudo_header_order = [":method", ":scheme", ":authority", ":path"]

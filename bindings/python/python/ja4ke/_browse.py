@@ -1,7 +1,7 @@
 """Browser handoff: run a page in the real browser once, then continue with
 ja4ke requests that carry the browser's cookies (see docs/javascript.md).
 
-The browser (Chrome, Edge or Brave, the profile's own) is driven over the
+The browser (Chrome, Edge, Brave or Opera, the profile's own) is driven over the
 DevTools protocol, through ja4ke's own WebSocket client, with the session's
 proxy. Nothing is faked: the page runs in the real browser.
 """
@@ -48,6 +48,12 @@ _EXECUTABLES = {
         "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
         "brave-browser", "brave",
     ],
+    "opera": [
+        r"C:\Program Files\Opera\launcher.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Opera\launcher.exe"),
+        "/Applications/Opera.app/Contents/MacOS/Opera",
+        "opera",
+    ],
 }
 
 _PLATFORM_VERSION = {"Windows": "15.0.0", "macOS": "15.0.0", "Linux": "6.8.0"}
@@ -80,7 +86,7 @@ class BrowseResult:
 def find_browser(browser: str, executable: Optional[str] = None) -> str:
     if browser not in _EXECUTABLES:
         raise BrowseError(
-            f"browse() drives Chromium browsers (chrome, edge, brave); {browser} needs "
+            f"browse() drives Chromium browsers (chrome, edge, brave, opera); {browser} needs "
             "WebDriver BiDi, which is planned"
         )
     for c in [executable] if executable else _EXECUTABLES[browser]:
@@ -243,6 +249,13 @@ def browse(
         version = cdp.call("Browser.getVersion")
         product = version.get("product", "")  # Chrome/159.0.8154.112 (Edge, Brave: same form)
         full = product.split("/", 1)[-1]
+        if profile.browser == "opera":
+            # Opera's product is its Chromium; its own version is OPR/x.
+            import re
+
+            m = re.search(r"OPR/([\d.]+)", version.get("userAgent", ""))
+            if m:
+                full, product = m.group(1), f"Opera/{m.group(1)}"
         if strict_version and full.split(".")[0] != profile.version.split(".")[0]:
             raise BrowseError(
                 f"the installed browser is {product}, the profile is {profile.browser} {profile.version}: "

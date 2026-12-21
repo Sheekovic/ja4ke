@@ -10,6 +10,9 @@
 | `edge-159-windows` (new) | `t13d1516h2_8daaf6152771_806a8c22fdea` | `q13d0311h3_55b375c5d22e_653d80c3fe9d` |
 | `brave-159-windows` (new) | `t13d1516h2_8daaf6152771_806a8c22fdea` | `q13d0311h3_55b375c5d22e_653d80c3fe9d` |
 | `firefox-162-windows` | `t13d1517h2_8daaf6152771_3cbfd9057e0d` | `q13d0315h3_55b375c5d22e_dc5437974b47` |
+| `chrome-159-linux`, `chrome-159-macos` (new) | `t13d1517h2_8daaf6152771_cb7bf5808d99` | `q13d0312h3_55b375c5d22e_178839b6cec1` |
+| `firefox-162-linux`, `firefox-162-macos` (new) | `t13d1517h2_8daaf6152771_3cbfd9057e0d` | `q13d0315h3_55b375c5d22e_dc5437974b47` |
+| `safari-26-ios` (new) | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `q13d0311h3_55b375c5d22e_f2a83c8e78ae` |
 
 Chrome, Edge, Brave and Firefox gained a measured `[quic]` section, and their
 measured WebSocket handshake.
@@ -72,6 +75,9 @@ measured WebSocket handshake.
   Chrome from the same machine; the run fails when the browser gets through
   and ja4ke does not. `BrowseResult` gained `status` and `headers` (the
   page's first response).
+- `scripts/capture.py` captures Opera, Safari on macOS and Safari in the iOS
+  Simulator (on a throwaway machine: `--throwaway-machine`), and Safari's
+  HTTP/3 through an `Alt-Svc` server; `ja4ke-capture --cert-out`.
 - The weekly capture opens a pull request with new and changed profiles
   (`scripts/add_profile.py` adds a captured profile to the built-in ones), and
   captures Firefox's QUIC layer too.
