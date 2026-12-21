@@ -204,9 +204,15 @@ jobs:
           branch="profiles/capture-$GITHUB_RUN_ID"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
           git add crates/ja4ke-core/profiles crates/ja4ke-core/src/profile.rs
           git commit -q -m "Profiles from the weekly capture" -m "$(cat added.txt)"
+          commit=$(git rev-parse HEAD)
+          # Put it on main as it is now: if main moved during the run (a
+          # workflow file changed, say), a branch from the run's commit would
+          # look like a workflow change, which the token may not push.
+          git fetch -q --depth=1 origin main
+          git switch -c "$branch" origin/main
+          git cherry-pick -X theirs "$commit"
           git push -q origin "$branch"
           body="Captured by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from the real browsers on GitHub's runners:
 
