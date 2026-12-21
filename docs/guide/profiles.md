@@ -51,3 +51,35 @@ prints every difference (GREASE and shuffled order ignored) and exits with
 status 3 if there is any. The weekly `capture` workflow runs this for Chrome
 and Firefox on Linux, macOS and Windows and Edge on Windows, and opens an issue
 when a browser update changes its fingerprint.
+
+## A capture server for everyone
+
+`--serve DIR` keeps the tool running and captures every browser that opens the
+page, many at once, so anyone can contribute a profile by opening a link:
+
+```
+ja4ke-capture --serve captures --listen 0.0.0.0:443 --host capture.example.org \
+  --cert /etc/letsencrypt/live/capture.example.org/fullchain.pem \
+  --key /etc/letsencrypt/live/capture.example.org/privkey.pem
+```
+
+With a real certificate (`--cert` and `--key`, PEM) visitors see no warning.
+Each visitor's page load gets a random token that its script sends with every
+request, so the connections of one browser make one profile. The page also
+reports `navigator.maxTouchPoints` (an iPad says it is a Mac) and, in Chromium
+browsers, the full version.
+
+Each capture is named from what the browser sent (`sec-ch-ua`, the User-Agent),
+for example `chrome-159-windows` or `samsung-31-android`, and saved:
+
+- `captures/captures.jsonl`: one line per capture, with the name, a key that
+  is the same for identical fingerprints, the JA4 and Akamai fingerprints, and
+  `status`: `known` (same as the built-in profile of that name), `changed`
+  (with the differences) or `new`;
+- `captures/profiles/<name>-<key>.toml`: the profile, the first time a
+  fingerprint is seen. Marked as not verified: review it before adding it.
+
+No IP address is written anywhere. Addresses are held in memory only, to let
+each one start `--per-address` captures an hour (20 by default);
+`--max-connections` caps open connections (1024). HTTP/3 is not captured in
+this mode.

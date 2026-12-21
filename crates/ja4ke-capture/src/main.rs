@@ -7,6 +7,7 @@
 //!   script `fetch()` are recorded too.
 //!
 //! With `--tls-only` it never finishes a handshake and records ClientHellos only.
+//! With `--serve DIR` it stays up and records every browser that opens it.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -15,16 +16,20 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
 
+mod collect;
 mod h2;
+mod identify;
 mod quic;
+mod serve;
 mod tls;
 mod ws;
 
 use clap::Parser;
-use h2::{CapturedRequest, RequestKind};
+use collect::{describe_diff, hex_list, Collector};
+use h2::CapturedRequest;
 use ja4ke_core::clienthello::{extract_handshake, ClientHello};
 use ja4ke_core::profile::Meta;
-use ja4ke_core::{grease, HeaderProfile, Http2Profile, Profile};
+use ja4ke_core::{grease, Profile};
 use rustls::ServerConfig;
 
 /// Capture a browser's TLS, HTTP/2 and header fingerprint as a ja4ke profile.
@@ -85,6 +90,26 @@ struct Args {
     /// has no per-run certificate exception) or serve the same certificate.
     #[arg(long, value_name = "DIR")]
     cert_out: Option<PathBuf>,
+
+    /// Stay up and capture every browser that opens the page, many at once,
+    /// saving each in DIR (`captures.jsonl`, `profiles/`). For a public
+    /// capture server: use it with --cert and --key, --listen 0.0.0.0:443 and
+    /// --host set to the server's name. No IP address is saved.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["tls_only", "quic", "compare", "out"])]
+    serve: Option<PathBuf>,
+    /// A certificate chain (PEM, e.g. Let's Encrypt's fullchain.pem) to serve
+    /// instead of a throwaway self-signed one. Needs --key.
+    #[arg(long, value_name = "PEM", requires = "key")]
+    cert: Option<PathBuf>,
+    /// The private key of --cert (PEM).
+    #[arg(long, value_name = "PEM", requires = "cert")]
+    key: Option<PathBuf>,
+    /// With --serve: connections open at once; more are closed.
+    #[arg(long, default_value_t = 1024)]
+    max_connections: usize,
+    /// With --serve: new visitors per IP address per hour.
+    #[arg(long, default_value_t = 20)]
+    per_address: usize,
 }
 
 const MAX_HELLO: usize = 64 * 1024;
@@ -189,7 +214,7 @@ fn handle(mut stream: TcpStream, port: u16, config: Option<Arc<ServerConfig>>, t
         let _ = tx.send(Outcome::NotHttp2(name.unwrap_or_else(|| "no ALPN".into())));
         return;
     }
-    let result = h2::serve(&mut tls, &ja4, |req| {
+    let result = h2::serve(&mut tls, &ja4, false, |req| {
         let _ = tx.send(Outcome::Request(Box::new(req)));
     });
     if let Err(e) = result {
@@ -209,40 +234,15 @@ fn redirect_to_https(stream: &mut TcpStream, request: &[u8], port: u16) -> Outco
         .and_then(|l| l.split_whitespace().nth(1))
         .filter(|p| p.starts_with('/'))
         .unwrap_or("/");
+    let authority = if port == 443 { host.to_string() } else { format!("{host}:{port}") };
     let response = format!(
-        "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://{host}:{port}{path}\r\n\
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://{authority}{path}\r\n\
          Content-Length: 0\r\nConnection: close\r\n\r\n"
     );
     match stream.write_all(response.as_bytes()) {
         Ok(()) => Outcome::RedirectedHttp,
         Err(e) => Outcome::Failed(e.to_string()),
     }
-}
-
-/// Headers whose values depend on the page, the cookies or a reload, so a
-/// profile must not copy them.
-const PER_REQUEST_HEADERS: &[&str] = &[
-    "cookie",
-    "referer",
-    "origin",
-    "cache-control",
-    "pragma",
-    "if-none-match",
-    "if-modified-since",
-];
-
-fn clean_headers(headers: &[(String, String)], dropped: &mut Vec<String>) -> Vec<(String, String)> {
-    headers
-        .iter()
-        .filter(|(name, _)| {
-            let drop = PER_REQUEST_HEADERS.contains(&name.as_str());
-            if drop {
-                dropped.push(name.clone());
-            }
-            !drop
-        })
-        .cloned()
-        .collect()
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -274,10 +274,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     HOST.set(host.clone()).ok();
     let (config, fingerprint) = if args.tls_only {
         (None, None)
+    } else if let (Some(cert), Some(key)) = (&args.cert, &args.key) {
+        (Some(tls::server_config_from_pem(cert, key, !args.no_0rtt)?), None)
     } else {
         let (config, fingerprint) = tls::server_config(&host, !args.no_0rtt)?;
         (Some(config), Some(fingerprint))
     };
+    if let (Some(dir), Some(config)) = (&args.serve, &config) {
+        if let Some(fp) = &fingerprint {
+            eprintln!("No --cert: visitors will see a certificate warning (SHA-256 {fp}).");
+        }
+        return serve::run(serve::Options {
+            listen: args.listen.clone(),
+            dir: dir.clone(),
+            config: config.clone(),
+            max_connections: args.max_connections.max(1),
+            per_address: args.per_address.max(1),
+        });
+    }
     let listener = TcpListener::bind(&args.listen)?;
     let local = listener.local_addr()?;
     let port = local.port();
@@ -293,6 +307,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.tls_only {
         eprintln!("Reload it until {samples} sample(s) are recorded.");
         eprintln!("The page will show a connection error. That is expected.\n");
+    } else if fingerprint.is_none() {
+        eprintln!("Then wait until the page says Done.\n");
     } else {
         eprintln!("The browser will say the connection is not private: the certificate is a");
         eprintln!("throwaway one made for this capture. Click Advanced, then Proceed to {host}");
@@ -312,14 +328,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let mut hellos: Vec<ClientHello> = Vec::new();
-    let mut navigate: Option<CapturedRequest> = None;
-    let mut fetch: Option<CapturedRequest> = None;
-    let mut fetch_post: Option<CapturedRequest> = None;
-    let mut navigate_next: Option<CapturedRequest> = None;
-    let mut resumption: Option<ja4ke_core::Resumption> = None;
-    let mut websocket: Option<(Vec<String>, String, ws::WsRequest)> = None;
-    let mut ws_hello: Option<ClientHello> = None;
+    let mut c = Collector::new(true);
     let (mut told_about_http, mut told_about_ip, mut told_about_cert) = (false, false, false);
     // Once the essentials are in, wait this long for the two order probes.
     let mut deadline: Option<std::time::Instant> = None;
@@ -349,85 +358,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
-            Outcome::Hello(hello) if !hellos.is_empty() && hello.alpn() != hellos[0].alpn() => {
-                // A connection with other ALPN: the page's WebSocket (reported below).
-                eprintln!(
-                    "connection with ALPN {:?} (WebSocket?): ja4={}",
-                    hello.alpn(),
-                    hello.ja4().fingerprint()
-                );
-                ws_hello.get_or_insert(hello);
-            }
-            Outcome::WebSocket { alpn, ja4, request } => {
-                eprintln!(
-                    "captured the WebSocket handshake: {} headers, its connection offered ALPN {alpn:?}",
-                    request.headers.len()
-                );
-                websocket.get_or_insert((alpn, ja4, request));
-            }
-            Outcome::Hello(hello) if hello.extension(0x0029).is_some() => {
-                // A resumed session (pre_shared_key): reported, not used for
-                // the profile, which describes a fresh connection.
-                let fresh: Vec<u16> = hellos
-                    .first()
-                    .map(|h| grease::strip(&h.extension_ids()))
-                    .unwrap_or_default();
-                let ids = grease::strip(&hello.extension_ids());
-                let added: Vec<String> = ids
-                    .iter()
-                    .filter(|e| !fresh.contains(e))
-                    .map(|e| format!("{e:#06x}"))
-                    .collect();
-                let removed: Vec<String> = fresh
-                    .iter()
-                    .filter(|e| !ids.contains(e))
-                    .map(|e| format!("{e:#06x}"))
-                    .collect();
-                resumption.get_or_insert(ja4ke_core::Resumption {
-                    early_data: ids.contains(&0x002a),
-                    drops_session_ticket: fresh.contains(&0x0023) && !ids.contains(&0x0023),
-                    extensions: grease::normalize(&hello.extension_ids()),
-                });
-                eprintln!(
-                    "resumed session: ja4={} added=[{}] removed=[{}]\n  order: {}",
-                    hello.ja4().fingerprint(),
-                    added.join(","),
-                    removed.join(","),
-                    ids.iter().map(|e| format!("{e:04x}")).collect::<Vec<_>>().join(" ")
-                );
-            }
-            Outcome::Hello(hello) => {
-                eprintln!(
-                    "sample {}: sni={} ja4={}",
-                    hellos.len() + 1,
-                    hello.server_name().unwrap_or_else(|| "-".into()),
-                    hello.ja4().fingerprint()
-                );
-                hellos.push(hello);
-            }
-            Outcome::Request(req) => match req.kind {
-                RequestKind::Navigate if navigate.is_none() => {
-                    eprintln!(
-                        "captured the page load: {} headers, sec-fetch-site={}",
-                        req.headers.len(),
-                        req.header("sec-fetch-site").unwrap_or("-")
-                    );
-                    navigate = Some(*req);
-                }
-                RequestKind::Fetch if fetch.is_none() => {
-                    eprintln!("captured the fetch() request to {}: {} headers", req.path, req.headers.len());
-                    fetch = Some(*req);
-                }
-                RequestKind::FetchPost if fetch_post.is_none() => {
-                    eprintln!("captured the fetch() POST: {} headers", req.headers.len());
-                    fetch_post = Some(*req);
-                }
-                RequestKind::NavigateNext if navigate_next.is_none() => {
-                    eprintln!("captured the second page load: {} headers", req.headers.len());
-                    navigate_next = Some(*req);
-                }
-                _ => {}
-            },
+            Outcome::Hello(hello) => c.hello(hello),
+            Outcome::WebSocket { alpn, ja4, request } => c.websocket(alpn, ja4, request),
+            Outcome::Request(req) => c.request(*req),
             Outcome::CertRejected if !told_about_cert => {
                 told_about_cert = true;
                 eprintln!(
@@ -446,52 +379,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Outcome::Failed(e) => eprintln!("skipped a connection: {e}"),
         }
         let done = if args.tls_only {
-            hellos.len() >= samples
+            c.hellos.len() >= samples
         } else {
-            let essentials = navigate.is_some() && fetch.is_some() && !hellos.is_empty();
-            if essentials && deadline.is_none() {
+            if c.has_essentials() && deadline.is_none() {
                 // The page waits up to 3 s on the WebSocket before the POST,
                 // and a slow machine (a CI runner) needs more than 5 s in all.
                 deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
             }
-            essentials && fetch_post.is_some() && navigate_next.is_some()
+            c.is_complete()
         };
         if done {
             break;
         }
-    }
-
-
-    // Group samples by JA4. The most common one becomes the profile; the others
-    // are explained and kept next to it, since a browser can vary per connection.
-    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
-    for (i, h) in hellos.iter().enumerate() {
-        let ja4 = h.ja4().fingerprint();
-        match groups.iter_mut().find(|(j, _)| *j == ja4) {
-            Some((_, members)) => members.push(i),
-            None => groups.push((ja4, vec![i])),
-        }
-    }
-    // Stable sort: on a tie the earliest variant wins.
-    groups.sort_by_key(|(_, members)| std::cmp::Reverse(members.len()));
-    let main_hello = &hellos[groups[0].1[0]];
-
-    let order_varies = |idx: &[usize]| -> bool {
-        let orders: Vec<Vec<u16>> =
-            idx.iter().map(|&i| grease::normalize(&hellos[i].extension_ids())).collect();
-        orders.windows(2).any(|w| w[0] != w[1])
-    };
-    let permute = order_varies(&groups[0].1);
-    if groups[0].1.len() >= 2 {
-        eprintln!(
-            "extension order: {}",
-            if permute { "shuffled per connection" } else { "fixed" }
-        );
-    } else {
-        eprintln!(
-            "warning: only one ClientHello, so extension shuffling could not be checked. \
-             Run with --tls-only --samples 3 to check it."
-        );
     }
 
     let meta = |suffix: &str| Meta {
@@ -503,152 +402,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         verified: true,
         notes: Some("TLS captured with ja4ke-capture; http2 and headers not captured.".into()),
     };
-
-    if groups.len() > 1 {
-        eprintln!(
-            "\nThe browser sent {} different hellos. Using the most common one ({} of {} samples):",
-            groups.len(),
-            groups[0].1.len(),
-            hellos.len()
-        );
-        eprintln!("  {}", groups[0].0);
-        for (n, (ja4, members)) in groups.iter().enumerate().skip(1) {
-            let samples: Vec<String> = members.iter().map(|i| (i + 1).to_string()).collect();
-            eprintln!("variant {n} (sample {}): {ja4}", samples.join(", "));
-            for line in describe_diff(main_hello, &hellos[members[0]]) {
-                eprintln!("    {line}");
-            }
-            if let Some(out) = &args.out {
-                let path = variant_path(out, n);
-                let p = Profile::from_client_hello(&hellos[members[0]], meta(&format!("-variant-{n}")), permute);
-                std::fs::write(&path, p.to_toml())?;
-                eprintln!("    saved as {}", path.display());
-            }
-        }
-    }
-
-    // With one fresh hello, a resumed one in another order still shows the shuffle.
-    let permute = permute
-        || resumption.as_ref().is_some_and(|r| {
-            let fresh = grease::strip(&main_hello.extension_ids());
-            let resumed: Vec<u16> =
-                grease::strip(&r.extensions).into_iter().filter(|e| fresh.contains(e)).collect();
-            let fresh: Vec<u16> = fresh.into_iter().filter(|e| resumed.contains(e)).collect();
-            let varies = fresh != resumed;
-            if varies && groups[0].1.len() < 2 {
-                eprintln!("extension order: shuffled (the resumed hello came in another order)");
-            }
-            varies
-        });
-    let mut profile = Profile::from_client_hello(main_hello, meta(""), permute);
-    profile.tls.resumption = resumption.map(|mut r| {
-        if profile.tls.permute_extensions {
-            // Shuffled: the order seen once means nothing.
-            r.extensions.clear();
-        }
-        r
-    });
-    if let Some(h) = &ws_hello {
-        eprintln!("WebSocket connection hello vs the page's:");
-        for line in describe_diff(main_hello, h) {
-            eprintln!("    {line}");
-        }
-        if h.extension(0x0029).is_some() {
-            eprintln!("    (it resumed the session)");
-        }
-    }
-    if let Some((alpn, ja4, request)) = websocket {
-        let page_alpn = main_hello.alpn();
-        if ja4.split('_').nth(1) != profile.ja4().fingerprint().split('_').nth(1) {
-            eprintln!("note: the WebSocket connection's ciphers differ from the page's ({ja4})");
-        }
-        let (drop_extensions, early_data) = match &ws_hello {
-            Some(h) => {
-                let ws_ids = grease::strip(&h.extension_ids());
-                let resumed = h.extension(0x0029).is_some();
-                let ticket_dropped_by_resumption = resumed
-                    && profile.tls.resumption.as_ref().is_some_and(|r| r.drops_session_ticket);
-                let dropped = grease::strip(&main_hello.extension_ids())
-                    .into_iter()
-                    .filter(|e| !ws_ids.contains(e))
-                    .filter(|e| !(*e == 0x0023 && ticket_dropped_by_resumption))
-                    .collect();
-                (dropped, ws_ids.contains(&0x002a))
-            }
-            None => (Vec::new(), false),
-        };
-        profile.websocket = Some(ja4ke_core::WebSocketProfile {
-            alpn: if alpn == page_alpn { Vec::new() } else { alpn },
-            drop_extensions,
-            early_data,
-            headers: request
-                .headers
-                .into_iter()
-                .map(|(n, v)| {
-                    // Values that change per request are stored as placeholders.
-                    let v = match n.to_ascii_lowercase().as_str() {
-                        "host" => "{host}".to_string(),
-                        "origin" => "{origin}".to_string(),
-                        "cookie" => "{cookie}".to_string(),
-                        "sec-websocket-key" => "{key}".to_string(),
-                        // Set from the profile and session, not this capture
-                        // (a headless browser says HeadlessChrome).
-                        "user-agent" => "{user-agent}".to_string(),
-                        "accept-language" => "{accept-language}".to_string(),
-                        "sec-fetch-site" => "{sec-fetch-site}".to_string(),
-                        // The page asks for one subprotocol; left out when
-                        // none is requested.
-                        "sec-websocket-protocol" => "{protocols}".to_string(),
-                        _ => v,
-                    };
-                    (n, v)
-                })
-                .collect(),
-        });
-    }
-    if let Some(nav) = &navigate {
-        let mut dropped = Vec::new();
-        let navigate_headers = clean_headers(&nav.headers, &mut dropped);
-        let fetch_headers = fetch
-            .as_ref()
-            .map(|f| clean_headers(&f.headers, &mut dropped))
-            .unwrap_or_default();
-        dropped.sort();
-        dropped.dedup();
-        if !dropped.is_empty() {
-            eprintln!("left out headers that depend on the page or a reload: {}", dropped.join(", "));
-        }
-        if let Some(ua) = nav.header("user-agent") {
-            if args.user_agent.as_deref().is_some_and(|given| given != ua) {
-                eprintln!("warning: --user-agent differs from what the browser sent; using the browser's");
-            }
-            profile.meta.user_agent = Some(ua.to_string());
-        }
-        if !nav.conn.unknown_frames.is_empty() {
-            eprintln!(
-                "note: the browser also sent HTTP/2 frame types {:?} (GREASE?); not stored yet",
-                nav.conn.unknown_frames
-            );
-        }
-        profile.http2 = Some(Http2Profile {
-            settings: nav.conn.settings.clone(),
-            window_update: nav.conn.window_update,
-            pseudo_header_order: nav.pseudo_order.clone(),
-            headers_priority: nav.priority,
-            priority_frames: nav.conn.priority_frames.clone(),
-        });
-        let order = |r: &Option<CapturedRequest>| -> Vec<String> {
-            r.as_ref().map(|r| r.headers.iter().map(|(n, _)| n.clone()).collect()).unwrap_or_default()
-        };
-        profile.headers = Some(HeaderProfile {
-            navigate: navigate_headers,
-            fetch: fetch_headers,
-            navigate_order: order(&navigate_next),
-            fetch_order: order(&fetch_post),
-        });
-        profile.meta.notes = Some("TLS, HTTP/2 and headers captured with ja4ke-capture.".into());
-        eprintln!("http2 (akamai): {}", profile.akamai_h2().unwrap_or_default());
-    }
+    let profile = c.build(&meta, args.out.as_deref(), args.user_agent.as_deref())?;
     for issue in profile.validate() {
         eprintln!("warning: {issue}");
     }
@@ -907,75 +661,4 @@ fn quic_profile(
             pseudo_header_order: pseudo.unwrap_or_default(),
         },
     })
-}
-
-fn variant_path(out: &std::path::Path, n: usize) -> PathBuf {
-    let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("profile");
-    out.with_file_name(format!("{stem}.variant-{n}.toml"))
-}
-
-fn ext_name(id: u16) -> &'static str {
-    match id {
-        0x0000 => "server_name",
-        0x0005 => "status_request",
-        0x000a => "supported_groups",
-        0x000b => "ec_point_formats",
-        0x000d => "signature_algorithms",
-        0x0010 => "alpn",
-        0x0012 => "signed_certificate_timestamp",
-        0x0015 => "padding",
-        0x0017 => "extended_master_secret",
-        0x001b => "compress_certificate",
-        0x001c => "record_size_limit",
-        0x0022 => "delegated_credentials",
-        0x0023 => "session_ticket",
-        0x0029 => "pre_shared_key",
-        0x002a => "early_data",
-        0x002b => "supported_versions",
-        0x002d => "psk_key_exchange_modes",
-        0x0033 => "key_share",
-        0x4469 => "application_settings (old)",
-        0x44cd => "application_settings",
-        0xca34 => "trust_anchors (experimental)",
-        0xfe0d => "encrypted_client_hello",
-        0xff01 => "renegotiation_info",
-        _ => "unknown",
-    }
-}
-
-fn hex_list(values: &[u16]) -> String {
-    values.iter().map(|v| format!("{v:#06x}")).collect::<Vec<_>>().join(", ")
-}
-
-/// What `other` does differently from `main`, one line per difference.
-fn describe_diff(main: &ClientHello, other: &ClientHello) -> Vec<String> {
-    let mut lines = Vec::new();
-    let a = grease::strip(&main.extension_ids());
-    let b = grease::strip(&other.extension_ids());
-    for id in b.iter().filter(|id| !a.contains(id)) {
-        lines.push(format!("+ extension {id:#06x} {}", ext_name(*id)));
-    }
-    for id in a.iter().filter(|id| !b.contains(id)) {
-        lines.push(format!("- extension {id:#06x} {}", ext_name(*id)));
-    }
-    let lists: [(&str, Vec<u16>, Vec<u16>); 5] = [
-        ("cipher_suites", main.cipher_suites.clone(), other.cipher_suites.clone()),
-        ("signature_algorithms", main.signature_algorithms(), other.signature_algorithms()),
-        ("supported_groups", main.supported_groups(), other.supported_groups()),
-        ("key_share_groups", main.key_share_groups(), other.key_share_groups()),
-        ("supported_versions", main.supported_versions(), other.supported_versions()),
-    ];
-    for (name, x, y) in lists {
-        let (x, y) = (grease::strip(&x), grease::strip(&y));
-        if x != y {
-            lines.push(format!("{name}: [{}] instead of [{}]", hex_list(&y), hex_list(&x)));
-        }
-    }
-    if main.alpn() != other.alpn() {
-        lines.push(format!("alpn: {:?} instead of {:?}", other.alpn(), main.alpn()));
-    }
-    if lines.is_empty() {
-        lines.push("same values; only the extension order differs".into());
-    }
-    lines
 }

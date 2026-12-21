@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- `ja4ke-capture --serve DIR`: a capture server that stays up and records
+  every browser that opens it, many at once, naming each capture from what the
+  browser sent and marking it `known`, `changed` or `new` against the built-in
+  profiles. `--cert` and `--key` serve a real certificate (no warning). No IP
+  address is saved.
+
 ### Fixed
 
 - `Session.browse()` refuses a phone's profile (Android, iOS, iPadOS) with a

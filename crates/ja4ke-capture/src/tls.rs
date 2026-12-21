@@ -43,7 +43,34 @@ pub fn server_config(host: &str, allow_0rtt: bool) -> Result<(Arc<ServerConfig>,
         .collect::<Vec<_>>()
         .join(":");
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
+    Ok((config_with(vec![cert], key, allow_0rtt)?, fingerprint))
+}
 
+/// Server config with a real certificate chain and key from PEM files (for
+/// `--serve`: Let's Encrypt's `fullchain.pem` and `privkey.pem`), so
+/// visitors see no certificate warning.
+pub fn server_config_from_pem(
+    cert: &std::path::Path,
+    key: &std::path::Path,
+    allow_0rtt: bool,
+) -> Result<Arc<ServerConfig>, Box<dyn Error>> {
+    use rustls::pki_types::pem::PemObject;
+    let chain = CertificateDer::pem_file_iter(cert)
+        .map_err(|e| format!("--cert {}: {e}", cert.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("--cert {}: {e}", cert.display()))?;
+    if chain.is_empty() {
+        return Err(format!("--cert {}: no certificate in it", cert.display()).into());
+    }
+    let key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("--key {}: {e}", key.display()))?;
+    config_with(chain, key, allow_0rtt)
+}
+
+fn config_with(
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    allow_0rtt: bool,
+) -> Result<Arc<ServerConfig>, Box<dyn Error>> {
     // ring has no ML-KEM, so the browser falls back to X25519 here. That does not
     // matter: its ClientHello was already read, unchanged, before the handshake.
     #[allow(deprecated)]
@@ -51,12 +78,12 @@ pub fn server_config(host: &str, allow_0rtt: bool) -> Result<(Arc<ServerConfig>,
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
-        .with_single_cert(vec![cert], key)?;
+        .with_single_cert(chain, key)?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     // Tickets that allow 0-RTT, so a resumed hello shows whether the browser
     // offers early data when a server permits it.
     config.max_early_data_size = if allow_0rtt { 16384 } else { 0 };
-    Ok((Arc::new(config), fingerprint))
+    Ok(Arc::new(config))
 }
 
 /// A TCP stream whose first bytes (the ClientHello) were already read off the

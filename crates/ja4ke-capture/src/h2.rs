@@ -73,12 +73,64 @@ pub struct CapturedRequest {
     pub headers: Vec<(String, String)>,
     pub priority: Option<Priority>,
     pub conn: ConnInfo,
+    /// `--serve`: the visitor this request belongs to (the page's `?t=`).
+    pub token: Option<String>,
+    /// `--serve`: the token was made for this request, a new visitor's page load.
+    pub minted: bool,
 }
 
 impl CapturedRequest {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
     }
+
+    /// A query parameter of the path, percent-decoded.
+    pub fn query(&self, name: &str) -> Option<String> {
+        query_param(&self.path, name)
+    }
+}
+
+/// A query parameter of `path`, percent-decoded (`+` is a space).
+pub fn query_param(path: &str, name: &str) -> Option<String> {
+    let (_, query) = path.split_once('?')?;
+    let value = query.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        (k == name).then_some(v)
+    })?;
+    let bytes = value.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() && hex(bytes[i + 1]).is_some() && hex(bytes[i + 2]).is_some() => {
+                out.push(hex(bytes[i + 1]).unwrap_or(0) << 4 | hex(bytes[i + 2]).unwrap_or(0));
+                i += 3;
+                continue;
+            }
+            b'+' => out.push(b' '),
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// A visitor token: 32 lower-case hex digits.
+pub fn is_token(t: &str) -> bool {
+    t.len() == 32 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A new random visitor token.
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 16];
+    // Only its random number generator is used.
+    #[allow(deprecated)]
+    rustls::crypto::ring::default_provider()
+        .secure_random
+        .fill(&mut bytes)
+        .expect("the system's random number generator failed");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn invalid(msg: impl Into<String>) -> io::Error {
@@ -155,21 +207,40 @@ fn split_headers(flags: u8, payload: &[u8]) -> io::Result<(Option<Priority>, Vec
 }
 
 /// The page the browser gets. Its script makes the other requests; on the
-/// second page it only reports that the capture is done.
-fn page(ja4: &str) -> String {
+/// second page it only reports that the capture is done. With a visitor
+/// `token` (`--serve`), every request carries it, and the POST also reports
+/// `navigator.maxTouchPoints` (an iPad says it is a Mac) and the browser's
+/// full version, which no request header has.
+fn page(ja4: &str, token: Option<&str>) -> String {
+    let (title, note, done) = match token {
+        Some(_) => (
+            "Thank you for helping ja4ke",
+            "<p>Only this browser's fingerprint is kept: the TLS ClientHello, HTTP/2 \
+             settings and header order. Not your IP address, not cookies, nothing about you.</p>",
+            // In a '...' JavaScript string: no straight apostrophe.
+            "Done, thank you! This browser\u{2019}s fingerprint was recorded. You can close this tab.",
+        ),
+        None => ("ja4ke captured this browser", "", "Done. You can close this tab."),
+    };
+    let token = token.unwrap_or_default();
     format!(
-        "<!doctype html><meta charset=utf-8><title>ja4ke capture</title>\
-         <body style=\"font-family:system-ui;max-width:40em;margin:3em auto\">\
-         <h1>ja4ke captured this browser</h1><p>JA4: <code>{ja4}</code></p>\
+        "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
+         <title>ja4ke capture</title>\
+         <body style=\"font-family:system-ui;max-width:40em;margin:3em auto;padding:0 1em\">\
+         <h1>{title}</h1><p>JA4: <code>{ja4}</code></p>{note}\
          <p id=s>Capturing fetch() headers&hellip;</p>\
          <script>(async()=>{{const s=document.getElementById('s');\
-         if(location.pathname==='{NEXT_PAGE}'){{s.textContent='Done. You can close this tab.';return}}\
-         await fetch('{FETCH_PROBE}');\
+         const T='{token}',q=T?'?t='+T:'';\
+         if(location.pathname==='{NEXT_PAGE}'){{s.textContent='{done}';return}}\
+         await fetch('{FETCH_PROBE}'+q);\
          document.cookie='ja4ke=1; path=/';\
-         await new Promise(r=>{{try{{const w=new WebSocket('wss://'+location.host+'{WS_PROBE}',['ja4ke']);\
+         await new Promise(r=>{{try{{const w=new WebSocket('wss://'+location.host+'{WS_PROBE}'+q,['ja4ke']);\
          w.onopen=()=>{{w.close();r()}};w.onerror=r;setTimeout(r,3000)}}catch(e){{r()}}}});\
-         await fetch('{POST_PROBE}',{{method:'POST',headers:{{'content-type':'application/json'}},body:'{{\"ja4ke\":1}}'}});\
-         location.href='{NEXT_PAGE}'}})()</script></body>"
+         let x='';if(T){{x='&tp='+(navigator.maxTouchPoints||0);\
+         try{{const u=navigator.userAgentData;if(u){{const h=await u.getHighEntropyValues(['fullVersionList']);\
+         x+='&v='+encodeURIComponent(h.fullVersionList.map(b=>b.brand+' '+b.version).join(', '))}}}}catch(e){{}}}}\
+         await fetch('{POST_PROBE}'+q+x,{{method:'POST',headers:{{'content-type':'application/json'}},body:'{{\"ja4ke\":1}}'}});\
+         location.href='{NEXT_PAGE}'+q}})()</script></body>"
     )
 }
 
@@ -178,6 +249,8 @@ struct Server<'a, S> {
     decoder: hpack::Decoder<'static>,
     encoder: hpack::Encoder<'static>,
     ja4: &'a str,
+    /// `--serve`: give each new visitor's page load a token.
+    mint: bool,
 }
 
 impl<S: Read + Write> Server<'_, S> {
@@ -249,23 +322,31 @@ impl<S: Read + Write> Server<'_, S> {
             _ => RequestKind::Other,
         };
 
+        let mut token = query_param(&path, "t").filter(|t| is_token(t));
+        let minted = self.mint && token.is_none() && kind == RequestKind::Navigate;
+        if minted {
+            token = Some(new_token());
+        }
         match kind {
             RequestKind::Navigate | RequestKind::NavigateNext => {
-                let body = page(self.ja4);
+                let shown = if self.mint { token.as_deref() } else { None };
+                let body = page(self.ja4, shown);
                 self.respond(stream, "200", "text/html; charset=utf-8", body.as_bytes())?
             }
             RequestKind::Fetch | RequestKind::FetchPost => self.respond(stream, "200", "text/plain", b"ok")?,
             RequestKind::Other => self.respond(stream, "404", "text/plain", b"")?,
         }
-        Ok(CapturedRequest { kind, path, pseudo_order, headers, priority, conn: conn.clone() })
+        Ok(CapturedRequest { kind, path, pseudo_order, headers, priority, conn: conn.clone(), token, minted })
     }
 }
 
 /// Serves one HTTP/2 connection, calling `on_request` for every request after it
 /// has been answered. Returns when the browser closes the connection.
+/// With `mint` (`--serve`), a page load without a visitor token gets a new one.
 pub fn serve<S: Read + Write>(
     io: &mut S,
     ja4: &str,
+    mint: bool,
     mut on_request: impl FnMut(CapturedRequest),
 ) -> io::Result<()> {
     let mut preface = [0u8; 24];
@@ -281,6 +362,7 @@ pub fn serve<S: Read + Write>(
         decoder: hpack::Decoder::new(),
         encoder: hpack::Encoder::new(),
         ja4,
+        mint,
     };
     let mut conn = ConnInfo::default();
     let (mut seen_settings, mut seen_window_update) = (false, false);
@@ -437,7 +519,7 @@ mod tests {
     fn records_frames_and_requests() {
         let mut io = Duplex { input: io::Cursor::new(chrome_like_connection()), output: Vec::new() };
         let mut requests = Vec::new();
-        serve(&mut io, "t13d_test", |r| requests.push(r)).unwrap();
+        serve(&mut io, "t13d_test", false, |r| requests.push(r)).unwrap();
 
         assert_eq!(requests.len(), 2);
         let nav = &requests[0];
@@ -465,9 +547,42 @@ mod tests {
     }
 
     #[test]
+    fn serve_mode_gives_a_new_visitor_a_token() {
+        let mut io = Duplex { input: io::Cursor::new(chrome_like_connection()), output: Vec::new() };
+        let mut requests = Vec::new();
+        serve(&mut io, "t13d_test", true, |r| requests.push(r)).unwrap();
+        let token = requests[0].token.clone().unwrap();
+        assert!(requests[0].minted && is_token(&token));
+        // The page hands it to its script; the fetch() here was sent without it.
+        assert!(String::from_utf8_lossy(&io.output).contains(&format!("const T='{token}'")));
+        assert_eq!((requests[1].token.as_deref(), requests[1].minted), (None, false));
+    }
+
+    #[test]
+    fn the_done_text_does_not_break_the_script() {
+        for token in [None, Some("0123456789abcdef0123456789abcdef")] {
+            let html = page("t13d", token);
+            let start = html.find("s.textContent='").unwrap() + "s.textContent='".len();
+            let text = &html[start..start + html[start..].find("';return").unwrap()];
+            assert!(!text.contains('\'') && !text.contains('\\'), "{text}");
+        }
+    }
+
+    #[test]
+    fn reads_query_parameters() {
+        let path = "/__ja4ke_post?t=0123456789abcdef0123456789abcdef&tp=5&v=Google%20Chrome%20159.0.1%2C+x";
+        assert_eq!(query_param(path, "tp").as_deref(), Some("5"));
+        assert_eq!(query_param(path, "v").as_deref(), Some("Google Chrome 159.0.1, x"));
+        assert!(is_token(&query_param(path, "t").unwrap()));
+        assert_eq!(query_param(path, "x"), None);
+        assert_eq!(query_param("/a?v=%zz%4", "v").as_deref(), Some("%zz%4"));
+        assert!(!is_token("0123") && !is_token(&"G".repeat(32)));
+    }
+
+    #[test]
     fn rejects_non_http2() {
         let mut io = Duplex { input: io::Cursor::new(b"GET / HTTP/1.1\r\n\r\n".repeat(2)), output: Vec::new() };
-        let err = serve(&mut io, "", |_| {}).unwrap_err();
+        let err = serve(&mut io, "", false, |_| {}).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::InvalidData);
     }
 }
