@@ -12,6 +12,7 @@
 | `firefox-162-windows` | `t13d1517h2_8daaf6152771_3cbfd9057e0d` | `q13d0315h3_55b375c5d22e_dc5437974b47` |
 | `chrome-159-linux`, `chrome-159-macos` (new) | `t13d1517h2_8daaf6152771_cb7bf5808d99` | `q13d0312h3_55b375c5d22e_178839b6cec1` |
 | `firefox-162-linux`, `firefox-162-macos` (new) | `t13d1517h2_8daaf6152771_3cbfd9057e0d` | `q13d0315h3_55b375c5d22e_dc5437974b47` |
+| `safari-26-macos`, `safari-27-macos` (new) | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `q13d0311h3_55b375c5d22e_f2a83c8e78ae` |
 | `safari-26-ios` (new) | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `q13d0311h3_55b375c5d22e_f2a83c8e78ae` |
 
 Chrome, Edge, Brave and Firefox gained a measured `[quic]` section, and their

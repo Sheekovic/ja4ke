@@ -70,6 +70,7 @@ the outside.
 | `brave-159-windows` | `t13d1516h2_8daaf6152771_806a8c22fdea` | `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p` | ✅ identical |
 | `firefox-162-windows` | `t13d1517h2_8daaf6152771_3cbfd9057e0d` | `1:65536;2:0;4:131072;5:16384\|12517377\|0\|m,p,a,s` | ✅ identical |
 | `safari-26-macos` | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `2:0;3:100;4:2097152;9:1\|10420225\|0\|m,s,a,p` | ✅ identical |
+| `safari-27-macos` | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `2:0;3:100;4:2097152;9:1\|10420225\|0\|m,s,a,p` | ✅ identical |
 | `safari-26-ios` | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `2:0;3:100;4:2097152;9:1\|10420225\|0\|m,s,a,p` | ✅ identical |
 
 Chrome and Firefox also come as `chrome-159-linux`, `chrome-159-macos`,
@@ -85,7 +86,7 @@ Over **HTTP/3** the profiles send the browser's QUIC fingerprint too:
 JA4 `q13d0312h3_55b375c5d22e_178839b6cec1` for Chrome (as
 [quic.browserleaks.com](https://quic.browserleaks.com) reports it for both),
 `q13d0315h3_55b375c5d22e_dc5437974b47` for Firefox and
-`q13d0311h3_55b375c5d22e_f2a83c8e78ae` for Safari on iOS, with the same
+`q13d0311h3_55b375c5d22e_f2a83c8e78ae` for Safari (macOS and iOS), with the same
 transport parameters, connection ID lengths, Initial size, packet layout
 (Chrome's "chaos protection", Firefox's SNI slicing) and HTTP/3 SETTINGS.
 
@@ -281,7 +282,7 @@ welcome.
 - [x] Daily tests against sites behind Akamai, Cloudflare, DataDome, HUMAN and Kasada, compared with the real Chrome on the same machine (`scripts/protected_sites.py`)
 - [x] A pull request with each new browser version's profile, from the weekly capture (`scripts/add_profile.py`)
 - [x] Chrome and Firefox on Linux and macOS, Safari on iOS (iOS Simulator), captured by the workflow on GitHub's runners
-- [x] HTTP/3 for Safari (iOS), moved onto QUIC by `Alt-Svc` as a site does
+- [x] HTTP/3 for Safari on macOS and iOS, moved onto QUIC by `Alt-Svc` as a site does
 - [x] Fuzzing for the ClientHello, HTTP/1.1, WebSocket, decoding and profile parsers
 - [x] Documentation site, with a generated API reference
 - [x] An AI skill for coding assistants
@@ -290,7 +291,6 @@ welcome.
 
 - [ ] Browsers that need a device to capture: Chrome and Firefox on Android, Samsung Internet, Safari on iPadOS
 - [ ] Opera (not on GitHub's runners, so it needs one capture from a user)
-- [ ] HTTP/3 for Safari profiles (capture its QUIC layer; needs a Mac)
 
 **Won't do**: wheels for Linux on older glibc (manylinux2014 is end of life; manylinux_2_28 covers every distribution still supported).
 

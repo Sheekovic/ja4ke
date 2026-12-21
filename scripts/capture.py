@@ -398,7 +398,14 @@ def open_safari(cert: Path, url: str) -> None:
         subprocess.run(["xcrun", "simctl", "boot", udid], capture_output=True)
         subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], capture_output=True, check=True)
         subprocess.run(["xcrun", "simctl", "keychain", udid, "add-root-cert", str(cert)], check=True)
-        subprocess.run(["xcrun", "simctl", "openurl", udid, url], check=True)
+        # A freshly booted simulator can still be too busy to open a URL.
+        for attempt in range(5):
+            r = subprocess.run(["xcrun", "simctl", "openurl", udid, url])
+            if r.returncode == 0:
+                break
+            if attempt == 4:
+                raise SystemExit(f"the simulator did not open {url}")
+            time.sleep(15)
     else:
         subprocess.run(["sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k",
                         "/Library/Keychains/System.keychain", str(cert)], check=True)

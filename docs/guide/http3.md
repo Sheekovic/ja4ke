@@ -23,9 +23,8 @@ with ja4ke.Session("chrome-159-windows") as s:   # http3="auto" by default
 
 HTTP/3 is used only when:
 
-- the profile has a measured `[quic]` section (Chrome, Edge, Brave and
-  Firefox today; Safari profiles stay on TCP until Safari's QUIC layer is
-  captured, which needs a Mac);
+- the profile has a measured `[quic]` section (every built-in profile has
+  one);
 - the session has no proxy: browsers do not send QUIC through HTTP or SOCKS
   proxies, so neither does ja4ke.
 
@@ -112,4 +111,8 @@ Edge and Brave are forced with `--origin-to-force-quic-on`; Firefox (on
 `udp/127.0.0.1`, since it resolves `localhost` to IPv4) through prefs in a
 throwaway profile: an Alt-Svc mapping for testing and a certificate override
 for the capture server's certificate. Your own Firefox profile is not
-touched. Safari has no such switch, so its QUIC layer is not captured yet.
+touched. Safari has no such switch: the capture serves the page over HTTPS
+with an `Alt-Svc: h3` header and reloads it until Safari moves onto QUIC, as
+it would on a real site. That needs the capture certificate trusted
+system-wide, so Safari runs only with `--throwaway-machine` (a CI runner or a
+VM), and `--ios-simulator` captures iOS Safari in Xcode's simulator.

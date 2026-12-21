@@ -395,6 +395,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("firefox-162-windows", include_str!("../profiles/firefox-162-windows.toml")),
     ("safari-26-ios", include_str!("../profiles/safari-26-ios.toml")),
     ("safari-26-macos", include_str!("../profiles/safari-26-macos.toml")),
+    ("safari-27-macos", include_str!("../profiles/safari-27-macos.toml")),
 ];
 
 /// Names of the profiles compiled into the library.
