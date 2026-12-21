@@ -48,8 +48,9 @@ jobs:
         shell: bash
         env:
           JA4KE_NETWORK: "1"
-        # The profile checks cover whichever profiles the installed release has.
-        run: cd bindings/python/tests && python -m pytest -q -k "peet or network"
+        # The profile checks cover whichever profiles the installed release has;
+        # only test_session.py, since other test files may use newer features.
+        run: cd bindings/python/tests && python -m pytest -q test_session.py -k "peet or network"
 
   protected:
     runs-on: ubuntu-24.04
