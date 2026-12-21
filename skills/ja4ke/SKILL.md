@@ -1,6 +1,6 @@
 ---
 name: ja4ke
-description: Write Python code that fetches web pages, APIs, streams, WebSockets or HTTP/3 with ja4ke, an HTTP client that looks exactly like a real Chrome, Edge, Brave, Opera, Firefox, Safari or Samsung Internet, on desktop (Windows, macOS, Linux) or mobile (Android, iPhone, iPad) (TLS ClientHello, HTTP/2, HTTP/3, header order, cookies). Use when the user wants to scrape or automate a site that blocks requests/httpx/curl_cffi/tls-client, needs browser-grade TLS/JA4 fingerprints, per-session proxies, persistent browser-like sessions on a server without a GPU or browser, or a JavaScript challenge solved once in a real browser and then continued over plain HTTP.
+description: Write Python code that fetches web pages, APIs, streams, WebSockets or HTTP/3 with ja4ke, an HTTP client that looks exactly like a real Chrome, Edge, Brave, Opera, Opera GX, Firefox, Safari or Samsung Internet, on desktop (Windows, macOS, Linux) or mobile (Android, iPhone, iPad) (TLS ClientHello, HTTP/2, HTTP/3, header order, cookies). Use when the user wants to scrape or automate a site that blocks requests/httpx/curl_cffi/tls-client, needs browser-grade TLS/JA4 fingerprints, per-session proxies, persistent browser-like sessions on a server without a GPU or browser, or a JavaScript challenge solved once in a real browser and then continued over plain HTTP.
 ---
 
 # ja4ke
@@ -43,6 +43,7 @@ browser on that platform:
 | Edge | `edge-159-windows` | | | | |
 | Brave | `brave-159-windows` | | | | |
 | Opera | `opera-142-windows` | | | | |
+| Opera GX | `operagx-142-windows` | | | | |
 | Samsung Internet | | | | `samsung-31-android` | |
 
 How to choose:

@@ -14,14 +14,15 @@
 
 ### Browser profiles
 
-Captured from a real iPhone and a real Samsung Galaxy over Wi-Fi with
-`ja4ke-capture --serve`:
+Captured from a real iPhone, a real Samsung Galaxy (over Wi-Fi) and Opera GX
+on Windows with `ja4ke-capture --serve`:
 
 | Profile | JA4 (TCP) | JA4 (QUIC) |
 |---|---|---|
 | `safari-27-ios` (new) | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `q13d0311h3_55b375c5d22e_f2a83c8e78ae` |
 | `chrome-160-ios` (new) | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `q13d0311h3_55b375c5d22e_f2a83c8e78ae` |
 | `chrome-159-android` (new) | `t13d1517h2_8daaf6152771_cb7bf5808d99` | `q13d0312h3_55b375c5d22e_178839b6cec1` |
+| `operagx-142-windows` (new) | `t13d1517h2_8daaf6152771_cb7bf5808d99` | `q13d0312h3_55b375c5d22e_178839b6cec1` |
 
 The same capture confirmed `samsung-31-android` and `firefox-162-android` on
 the real phone (same TLS and HTTP/2).

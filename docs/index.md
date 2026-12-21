@@ -20,7 +20,7 @@ with ja4ke.Session("chrome-159-windows") as s:
 
 ## Built-in profiles
 
-19 profiles, each one captured from the real browser on that platform, desktop
+20 profiles, each one captured from the real browser on that platform, desktop
 and mobile:
 
 | Browser | Windows | macOS | Linux | Android | iPhone / iPad |
@@ -31,6 +31,7 @@ and mobile:
 | **Edge** | `edge-159-windows` | | | | |
 | **Brave** | `brave-159-windows` | | | | |
 | **Opera** | `opera-142-windows` | | | | |
+| **Opera GX** | `operagx-142-windows` | | | | |
 | **Samsung Internet** | | | | `samsung-31-android` | |
 
 Every one of them speaks **HTTP/3** with the browser's own QUIC fingerprint, except
@@ -56,6 +57,7 @@ s = ja4ke.Session("samsung-31-android")    # a Galaxy phone's browser
     | `edge-159-windows` | Microsoft Edge 159.0.4402.72 |
     | `brave-159-windows` | Brave 1.101.67 (Chromium 159) |
     | `opera-142-windows` | Opera 142.0.6098.45 (Chromium 159) |
+    | `operagx-142-windows` | Opera GX 142.0.6098.52 (Chromium 159), Opera's own with the GX brand |
     | `firefox-162-windows` | Firefox 162.0.1 on Windows |
     | `firefox-162-macos` | Firefox 162.0 on macOS 15 (GitHub runner) |
     | `firefox-162-linux` | Firefox 162.0.1 on Ubuntu 24.04 (GitHub runner) |

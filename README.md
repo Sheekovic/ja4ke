@@ -62,7 +62,7 @@ New browser version out today? It can be supported today, by anyone.
 
 ## Every major browser, on every platform
 
-19 profiles out of the box, each one captured from the real browser on that
+20 profiles out of the box, each one captured from the real browser on that
 platform, desktop and mobile:
 
 | Browser | Windows | macOS | Linux | Android | iPhone / iPad |
@@ -73,6 +73,7 @@ platform, desktop and mobile:
 | **Edge** | `edge-159-windows` | | | | |
 | **Brave** | `brave-159-windows` | | | | |
 | **Opera** | `opera-142-windows` | | | | |
+| **Opera GX** | `operagx-142-windows` | | | | |
 | **Samsung Internet** | | | | `samsung-31-android` | |
 
 Every one of them speaks **HTTP/3** with the browser's own QUIC fingerprint, except

@@ -33,7 +33,7 @@ TODAY = datetime.date.today().isoformat()
 
 BROWSERS = {
     "chrome": "Chrome", "firefox": "Firefox", "safari": "Safari", "edge": "Edge",
-    "brave": "Brave", "opera": "Opera", "samsung": "Samsung Internet",
+    "brave": "Brave", "opera": "Opera", "operagx": "Opera GX", "samsung": "Samsung Internet",
 }
 PLATFORMS = {
     "windows": "Windows", "macos": "macOS", "linux": "Linux", "android": "Android",
