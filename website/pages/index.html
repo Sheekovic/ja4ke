@@ -1,0 +1,269 @@
+<!--
+title: ja4ke: Python HTTP client that looks exactly like a real browser
+description: Python requests with the exact TLS (JA4), HTTP/2, HTTP/3 and header fingerprint of Chrome, Firefox and Safari. No browser, no GPU. A curl_cffi alternative.
+path: /
+priority: 1.0
+-->
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <span class="eyebrow"><span class="dot"></span>Chrome 159 · Firefox 162 · Safari 27 · HTTP/3</span>
+      <h1>Requests no server can tell from a <span class="grad">real browser.</span></h1>
+      <p class="lede">ja4ke sends the <strong>exact TLS ClientHello, HTTP/2 frames, QUIC and header order</strong> of a real browser, captured from the browser itself. Python on top, Rust and BoringSSL underneath. No browser, no GPU, no Selenium.</p>
+      <div class="cta">
+        <div class="install"><span><span class="prompt">$ </span>pip install -U ja4ke</span><button class="copy" data-copy="pip install -U ja4ke" aria-label="Copy the install command"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Copy</span></button></div>
+        <a class="btn btn-ghost" href="https://github.com/Sheekovic/ja4ke"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.3 1.9 1.3 1.1 1.8 2.9 1.3 3.6 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.3.5-2.4 1.3-3.2-.2-.3-.6-1.6.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.6 18.3 5 18.3 5c.7 1.6.2 2.9.1 3.2.8.8 1.3 1.9 1.3 3.2 0 4.6-2.8 5.6-5.5 6 .4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5Z"/></svg>Star on GitHub</a>
+      </div>
+      <div class="trust">
+        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>16 browser profiles</span>
+        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Linux, Windows, macOS wheels</span>
+        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Python 3.9+</span>
+        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>MIT or Apache-2.0</span>
+      </div>
+    </div>
+    <div class="window" aria-label="ja4ke sends the same fingerprint as Chrome 159">
+      <div class="window-bar"><i></i><i></i><i></i><span>fingerprint.py</span></div>
+<pre><span class="k">import</span> ja4ke
+
+s = ja4ke.<span class="f">Session</span>(<span class="s">"chrome-159-windows"</span>,
+                  proxy=<span class="s">"socks5://host:1080"</span>)
+r = s.<span class="f">get</span>(<span class="s">"https://tls.peet.ws/api/all"</span>)
+<span class="f">print</span>(r.<span class="f">json</span>()[<span class="s">"tls"</span>][<span class="s">"ja4"</span>])</pre>
+      <div class="match">
+        <div class="match-row"><span class="who">Chrome 159</span><code>t13d1517h2_8daaf6152771_cb7bf5808d99</code></div>
+        <div class="match-row"><span class="who">ja4ke</span><code>t13d1517h2_8daaf6152771_cb7bf5808d99</code></div>
+        <div class="match-row"><span class="who">HTTP/2</span><code>1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p</code></div>
+        <span class="verdict"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>identical, down to the header order</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="problem">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">The problem</div>
+      <h2>Servers don't read your headers. They read <span class="grad">how you connect.</span></h2>
+      <p>Bot protection fingerprints every layer of a connection before your request is even parsed. <code>requests</code>, <code>httpx</code> and <code>aiohttp</code> look nothing like a browser, so they get blocked, challenged or served different content.</p>
+    </div>
+    <div class="layers reveal">
+      <div class="layer"><b>TLS · JA3 / JA4</b><span>Ciphers, extensions, groups, GREASE and their order in the ClientHello.</span></div>
+      <div class="layer"><b>HTTP/2 · Akamai</b><span>SETTINGS, WINDOW_UPDATE, PRIORITY and pseudo-header order.</span></div>
+      <div class="layer"><b>HTTP/3 · QUIC</b><span>Transport parameters, connection IDs, Initial packet layout.</span></div>
+      <div class="layer"><b>Headers</b><span>Which headers, their values and their exact order, per request type.</span></div>
+    </div>
+    <div class="vs reveal">
+      <div class="card">
+        <span class="pill bad">python-requests</span>
+        <h3>Every layer gives it away</h3>
+        <p>OpenSSL's ClientHello, no HTTP/2, <code>user-agent: python-requests</code>. One look and it is flagged.</p>
+      </div>
+      <div class="card">
+        <span class="pill good">ja4ke</span>
+        <h3>Every layer is the browser's</h3>
+        <p>BoringSSL, the TLS library Chrome itself uses, patched to send Chrome 159's exact ClientHello, then the browser's HTTP/2 frames, QUIC and headers in order.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="browsers">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">Profiles</div>
+      <h2>Every major browser, on every platform.</h2>
+      <p>16 profiles out of the box, each one captured from the real browser on that platform, desktop and mobile. Every one speaks HTTP/3 with the browser's own QUIC fingerprint, except Samsung Internet (HTTP/2).</p>
+    </div>
+    <div class="table-wrap reveal">
+      <table class="matrix">
+        <thead><tr><th>Browser</th><th>Windows</th><th>macOS</th><th>Linux</th><th>Android</th><th>iPhone / iPad</th></tr></thead>
+        <tbody>
+          <tr><td>Chrome</td><td><code>chrome-159-windows</code></td><td><code>chrome-159-macos</code></td><td><code>chrome-159-linux</code></td><td><code>chrome-157-android</code></td><td class="dim">·</td></tr>
+          <tr><td>Firefox</td><td><code>firefox-162-windows</code></td><td><code>firefox-162-macos</code></td><td><code>firefox-162-linux</code></td><td><code>firefox-162-android</code></td><td class="dim">·</td></tr>
+          <tr><td>Safari</td><td class="dim">·</td><td><code>safari-26-macos</code><br><code>safari-27-macos</code></td><td class="dim">·</td><td class="dim">·</td><td><code>safari-26-ios</code><br><code>safari-26-ipados</code></td></tr>
+          <tr><td>Edge</td><td><code>edge-159-windows</code></td><td class="dim">·</td><td class="dim">·</td><td class="dim">·</td><td class="dim">·</td></tr>
+          <tr><td>Brave</td><td><code>brave-159-windows</code></td><td class="dim">·</td><td class="dim">·</td><td class="dim">·</td><td class="dim">·</td></tr>
+          <tr><td>Opera</td><td><code>opera-142-windows</code></td><td class="dim">·</td><td class="dim">·</td><td class="dim">·</td><td class="dim">·</td></tr>
+          <tr><td>Samsung Internet</td><td class="dim">·</td><td class="dim">·</td><td class="dim">·</td><td><code>samsung-31-android</code></td><td class="dim">·</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="reveal" style="margin-top:20px"><a href="/profiles/">Every profile's JA4 and HTTP/2 fingerprint →</a></p>
+  </div>
+</section>
+
+<section class="alt" id="features">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">What you get</div>
+      <h2>A full browser session. Without the browser.</h2>
+      <p>Everything a real browser does on the wire, behind an API you already know.</p>
+    </div>
+    <div class="grid g3">
+      <div class="card reveal"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 0 0-9 9M12 7a5 5 0 0 0-5 5v1M12 11v5M17 12a5 5 0 0 0-1.5-3.5M21 12c0 3-1 5.5-2.5 7.5M8 20c1-1.5 1.5-3.5 1.5-5"/></svg></div><h3>Exact TLS fingerprints</h3><p>A patched BoringSSL sends each browser's ClientHello field for field: GREASE, shuffled extensions, ML-KEM key shares, ML-DSA and Trust Anchor IDs.</p></div>
+      <div class="card reveal"><div class="icon v"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h10M4 17h13"/></svg></div><h3>HTTP/2 and HTTP/1.1</h3><p>The browser's SETTINGS, WINDOW_UPDATE and priority frames, or 6 keep-alive connections per host, like the browser.</p></div>
+      <div class="card reveal"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg></div><h3>HTTP/3 over QUIC</h3><p>Moves to HTTP/3 after <code>Alt-Svc</code> like the browser, with Chrome's, Firefox's and Safari's own QUIC fingerprints and 0-RTT.</p></div>
+      <div class="card reveal"><div class="icon v"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><h3>A real session</h3><p>Cookie jar you can save and load, redirects, connection reuse and TLS session resumption, exactly as the browser resumes.</p></div>
+      <div class="card reveal"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.8 3.8 5.8 3.8 9s-1.3 6.2-3.8 9c-2.5-2.8-3.8-5.8-3.8-9S9.5 5.8 12 3Z"/></svg></div><h3>Proxies per session</h3><p>HTTP, HTTPS and SOCKS5 with authentication, per session or per request. <code>accept-language</code> in the browser's format for any locale.</p></div>
+      <div class="card reveal"><div class="icon v"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m8 9-4 3 4 3M16 9l4 3-4 3M14 5l-4 14"/></svg></div><h3>JavaScript when you need it</h3><p><code>run_js</code> runs a token script in embedded QuickJS. <code>Session.browse()</code> passes a check once in the real browser, then carries on over HTTP with its cookies.</p></div>
+      <div class="card reveal"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12h3l3-7 4 14 3-7h3"/></svg></div><h3>WebSockets and streams</h3><p>WebSockets with the browser's handshake and TLS, streaming bodies, downloads, server-sent events and multipart uploads.</p></div>
+      <div class="card reveal"><div class="icon v"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 4 7v5c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V7l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg></div><h3>Browser logic built in</h3><p><code>sec-fetch-*</code>, <code>referer</code> and <code>origin</code> computed the way the browser would, for page loads and <code>fetch()</code> calls alike.</p></div>
+      <div class="card reveal"><div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M7 9l3 2-3 2M12 14h5"/></svg></div><h3>Runs anywhere</h3><p>Wheels for Linux (glibc and musl), Windows and macOS, x86-64 and ARM. Nothing to compile, no browser on the server. Sync and async.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="proof">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">Measured, not claimed</div>
+      <h2>Side by side with curl_cffi and tls-client.</h2>
+      <p>Each library's newest Chrome and Firefox target against <a href="https://tls.peet.ws">tls.peet.ws</a>, compared with the real browsers, on 2026-12-21. The script is in the repository: run it yourself.</p>
+    </div>
+    <div class="stats reveal">
+      <div class="stat"><b class="grad">159</b><span>Chrome version ja4ke matched that day. Newest targets: curl_cffi 154, tls-client 152.</span></div>
+      <div class="stat"><b class="grad">3 / 3</b><span>layers identical to the real browser: TLS, HTTP/2 and header order.</span></div>
+      <div class="stat"><b class="grad">0.16 ms</b><span>per GET on a kept connection, the fastest of the three.</span></div>
+      <div class="stat"><b class="grad">58 ms</b><span>for 300 concurrent GETs with asyncio, against 81 ms for curl_cffi.</span></div>
+    </div>
+    <div class="table-wrap reveal" style="margin-top:18px">
+      <table>
+        <thead><tr><th>Library</th><th>Newest Chrome target</th><th>JA4 same</th><th>HTTP/2 same</th><th>Header order same</th></tr></thead>
+        <tbody>
+          <tr><td><b>ja4ke</b></td><td><code>chrome-159-windows</code></td><td class="yes">yes</td><td class="yes">yes</td><td class="yes">yes</td></tr>
+          <tr><td>curl_cffi</td><td><code>chrome154</code></td><td class="yes">yes</td><td class="yes">yes</td><td><span class="no">no</span> <span class="dim">adds cache-control</span></td></tr>
+          <tr><td>tls-client</td><td><code>chrome_152</code></td><td class="yes">yes</td><td class="yes">yes</td><td><span class="no">no</span> <span class="dim">3 headers, its own user-agent</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="reveal" style="margin-top:20px"><a href="/compare/">The full comparison: Firefox, sessions, WebSockets, speed →</a></p>
+  </div>
+</section>
+
+<section class="alt" id="how">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <div class="kicker">How it works</div>
+      <h2>Capture it. Don't hard-code it.</h2>
+      <p>Other libraries ship a fixed list of browsers and you wait for their next release. In ja4ke a browser is a profile file, recorded from the real browser in about 30 seconds.</p>
+    </div>
+    <div class="steps">
+      <div class="step reveal"><h3>Capture</h3><p>The bundled capture tool serves a page. Open it in any browser, on any device.</p><pre>ja4ke-capture --name chrome-160-windows \
+  --out chrome-160.toml</pre></div>
+      <div class="step reveal"><h3>Profile</h3><p>The ClientHello byte for byte, HTTP/2 and QUIC frames, and every header in order, in one readable TOML file.</p><pre>[tls]
+cipher_suites = [0x0a0a, 0x1301, …]
+permute_extensions = true</pre></div>
+      <div class="step reveal"><h3>Request</h3><p>Rust and BoringSSL reproduce it exactly, or refuse the profile. Never a silently different fingerprint.</p><pre>ja4ke.Session(ja4ke.Profile.load(
+    "chrome-160.toml"))</pre></div>
+    </div>
+    <ul class="checks reveal" style="max-width:820px">
+      <li><span><b>New browser version out today?</b> It can be supported today, by anyone with the browser.</span></li>
+      <li><span><b>A weekly job</b> captures the current Chrome, Firefox, Safari, Edge, Opera and Samsung Internet on GitHub's runners, the iOS simulator and the Android emulator, and flags any change.</span></li>
+      <li><span><b>Checked two ways:</b> the capture tool compares ja4ke with the real browser field by field, and public fingerprinting services confirm it from the outside.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section id="code">
+  <div class="wrap split">
+    <div class="reveal">
+      <div class="kicker">Familiar API</div>
+      <h2 style="font-size:clamp(30px,4vw,44px);font-weight:800">If you know <code>requests</code>, you know ja4ke.</h2>
+      <ul class="checks">
+        <li><span><b>Sessions</b> hold cookies, connections, TLS tickets and the proxy, like one browser profile.</span></li>
+        <li><span><b>Request kinds</b>: a page load or a script's <code>fetch()</code>, each with the browser's own headers.</span></li>
+        <li><span><b>Sync and async</b> with the same API, plus streaming, WebSockets and server-sent events.</span></li>
+        <li><span><b>An AI skill</b> teaches coding assistants to use it well.</span></li>
+      </ul>
+      <div class="cta" style="margin-top:28px"><a class="btn btn-primary" href="https://sheekovic.github.io/ja4ke/">Read the docs</a><a class="btn btn-ghost" href="https://pypi.org/project/ja4ke/">PyPI</a></div>
+    </div>
+    <div class="window reveal">
+      <div class="tabs" role="tablist" aria-label="Examples">
+        <button class="tab" role="tab" id="t1" aria-controls="p1" aria-selected="true">Session</button>
+        <button class="tab" role="tab" id="t2" aria-controls="p2" aria-selected="false" tabindex="-1">Async</button>
+        <button class="tab" role="tab" id="t3" aria-controls="p3" aria-selected="false" tabindex="-1">Mobile</button>
+        <button class="tab" role="tab" id="t4" aria-controls="p4" aria-selected="false" tabindex="-1">JavaScript</button>
+      </div>
+<div class="panel" role="tabpanel" id="p1" aria-labelledby="t1"><pre><span class="k">import</span> ja4ke
+
+<span class="k">with</span> ja4ke.<span class="f">Session</span>(<span class="s">"safari-26-macos"</span>) <span class="k">as</span> s:
+    home = s.<span class="f">get</span>(<span class="s">"https://example.com/"</span>)  <span class="c"># like typing the URL</span>
+    api = s.<span class="f">post</span>(<span class="s">"https://example.com/api"</span>, json={<span class="s">"q"</span>: <span class="n">1</span>},
+                 referer=home.url)  <span class="c"># like the page's fetch()</span>
+    <span class="f">print</span>(api.status_code, api.http_version, s.cookies)
+    s.<span class="f">save_cookies</span>(<span class="s">"session.json"</span>)</pre></div>
+<div class="panel" role="tabpanel" id="p2" aria-labelledby="t2" hidden><pre><span class="k">import</span> asyncio, ja4ke
+
+<span class="k">async def</span> <span class="f">main</span>():
+    <span class="k">async with</span> ja4ke.<span class="f">AsyncSession</span>(<span class="s">"firefox-162-windows"</span>) <span class="k">as</span> s:
+        pages = <span class="k">await</span> asyncio.<span class="f">gather</span>(
+            *(s.<span class="f">get</span>(<span class="s">f"https://example.com/p/</span>{i}<span class="s">"</span>) <span class="k">for</span> i <span class="k">in</span> <span class="f">range</span>(<span class="n">20</span>)))
+        <span class="f">print</span>([p.status_code <span class="k">for</span> p <span class="k">in</span> pages])
+
+asyncio.<span class="f">run</span>(<span class="f">main</span>())</pre></div>
+<div class="panel" role="tabpanel" id="p3" aria-labelledby="t3" hidden><pre><span class="k">import</span> ja4ke
+
+<span class="c"># An iPhone, a Galaxy phone, a Pixel: each captured from the real device's browser</span>
+iphone = ja4ke.<span class="f">Session</span>(<span class="s">"safari-26-ios"</span>, locale=<span class="s">"en-US"</span>)
+galaxy = ja4ke.<span class="f">Session</span>(<span class="s">"samsung-31-android"</span>, proxy=<span class="s">"http://user:pass@4g-proxy:8080"</span>)
+pixel = ja4ke.<span class="f">Session</span>(<span class="s">"chrome-157-android"</span>)
+
+<span class="f">print</span>(ja4ke.<span class="f">builtin_profiles</span>())  <span class="c"># every built-in profile</span></pre></div>
+<div class="panel" role="tabpanel" id="p4" aria-labelledby="t4" hidden><pre><span class="k">import</span> ja4ke
+
+<span class="c"># A script only computes a token: run it, no browser needed</span>
+token = ja4ke.<span class="f">run_js</span>(script, <span class="s">"computeToken('abc')"</span>, timeout=<span class="n">5</span>)
+
+<span class="c"># A real browser check: pass it once, then carry on over HTTP</span>
+s = ja4ke.<span class="f">Session</span>(<span class="s">"chrome-159-windows"</span>, proxy=<span class="s">"http://user:pass@host:8080"</span>)
+s.<span class="f">browse</span>(<span class="s">"https://example.com/"</span>, until_cookie=<span class="s">"cf_clearance"</span>,
+         timezone=<span class="s">"auto"</span>, geolocation=<span class="s">"auto"</span>)
+r = s.<span class="f">get</span>(<span class="s">"https://example.com/account"</span>)  <span class="c"># with the browser's cookies</span></pre></div>
+    </div>
+  </div>
+</section>
+
+<section class="alt" id="faq">
+  <div class="wrap">
+    <div class="section-head center reveal" style="text-align:center">
+      <div class="kicker">FAQ</div>
+      <h2>Questions, answered.</h2>
+    </div>
+    <div class="faq">
+      <details class="reveal"><summary>Does ja4ke need a browser, Selenium or a GPU?</summary><p>No. Every request is sent by ja4ke's Rust core with BoringSSL, so it runs on any server, container or Lambda with nothing else installed. A browser is only used if you call <code>Session.browse()</code> to pass a JavaScript check once.</p></details>
+      <details class="reveal"><summary>How is it different from curl_cffi and tls-client?</summary><p>They ship a fixed list of browser targets and you wait for a release when a browser updates. ja4ke's profiles are captured from the real browsers with a bundled tool, so a new version can be supported the day it ships, and the header set and order follow the request type (page load, <code>fetch()</code>, WebSocket) as the browser does. <a href="/compare/">See the measured comparison.</a></p></details>
+      <details class="reveal"><summary>Which browsers and platforms does it imitate?</summary><p>Chrome, Firefox, Safari, Edge, Brave, Opera and Samsung Internet, on Windows, macOS, Linux, Android, iPhone and iPad: 16 profiles, all with HTTP/3 except Samsung Internet. You can capture any other browser yourself in about 30 seconds.</p></details>
+      <details class="reveal"><summary>Does it support proxies and HTTP/3?</summary><p>Yes. HTTP, HTTPS and SOCKS5 proxies with authentication, per session or per request. HTTP/3 is used after a server announces it with <code>Alt-Svc</code>, exactly like the browser, with the browser's QUIC fingerprint. A proxied session stays on TCP, as browsers do.</p></details>
+      <details class="reveal"><summary>Which Python versions and systems are supported?</summary><p>Python 3.9 and newer, including free-threaded 3.14t. Prebuilt wheels for Linux (x86-64 and ARM64, glibc and Alpine), Windows (x64 and ARM64) and macOS (Apple Silicon and Intel).</p></details>
+      <details class="reveal"><summary>Is it free? What's the license?</summary><p>Free and open source under MIT or Apache-2.0, your choice. Contributions are welcome: the most valuable one takes 2 minutes and no code, capturing a browser we don't have yet.</p></details>
+      <details class="reveal"><summary>Is it legal to use?</summary><p>ja4ke makes requests look like a browser; it does not make them allowed. Follow each site's terms and robots rules, keep request rates human, and do not use it to get past access controls you are not entitled to pass.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="final">
+  <div class="wrap">
+    <img class="mark" src="/assets/logo-mark.svg" alt="" width="76" height="76">
+    <h2>Stop getting blocked for <span class="grad">how you connect.</span></h2>
+    <p>One install. The exact fingerprint of the browser you choose. Free and open source.</p>
+    <div class="cta">
+      <div class="install"><span><span class="prompt">$ </span>pip install -U ja4ke</span><button class="copy" data-copy="pip install -U ja4ke" aria-label="Copy the install command"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg><span>Copy</span></button></div>
+      <a class="btn btn-primary" href="https://github.com/Sheekovic/ja4ke">Get it on GitHub</a>
+    </div>
+  </div>
+</section>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {"@type": "Question", "name": "Does ja4ke need a browser, Selenium or a GPU?", "acceptedAnswer": {"@type": "Answer", "text": "No. Every request is sent by ja4ke's Rust core with BoringSSL, so it runs on any server, container or Lambda with nothing else installed. A browser is only used if you call Session.browse() to pass a JavaScript check once."}},
+    {"@type": "Question", "name": "How is it different from curl_cffi and tls-client?", "acceptedAnswer": {"@type": "Answer", "text": "They ship a fixed list of browser targets and you wait for a release when a browser updates. ja4ke's profiles are captured from the real browsers with a bundled tool, so a new version can be supported the day it ships, and the header set and order follow the request type as the browser does."}},
+    {"@type": "Question", "name": "Which browsers and platforms does it imitate?", "acceptedAnswer": {"@type": "Answer", "text": "Chrome, Firefox, Safari, Edge, Brave, Opera and Samsung Internet, on Windows, macOS, Linux, Android, iPhone and iPad: 16 profiles, all with HTTP/3 except Samsung Internet."}},
+    {"@type": "Question", "name": "Does it support proxies and HTTP/3?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. HTTP, HTTPS and SOCKS5 proxies with authentication, per session or per request. HTTP/3 is used after a server announces it with Alt-Svc, exactly like the browser, with the browser's QUIC fingerprint."}},
+    {"@type": "Question", "name": "Which Python versions and systems are supported?", "acceptedAnswer": {"@type": "Answer", "text": "Python 3.9 and newer, including free-threaded 3.14t, with prebuilt wheels for Linux, Windows and macOS on x86-64 and ARM64."}},
+    {"@type": "Question", "name": "Is it free? What's the license?", "acceptedAnswer": {"@type": "Answer", "text": "Free and open source under MIT or Apache-2.0, your choice."}}
+  ]
+}
+</script>

@@ -3,3 +3,23 @@
 .md-typeset table:not([class]) code {
   white-space: nowrap;
 }
+
+/* ja4ke brand (see ja4ke.com/brand/): ink header, mint accent. */
+:root, [data-md-color-scheme="default"] {
+  --md-primary-fg-color: #06080c;
+  --md-primary-fg-color--light: #141b28;
+  --md-primary-fg-color--dark: #000;
+  --md-primary-bg-color: #e9eef6;
+  --md-accent-fg-color: #12a876;
+  --md-typeset-a-color: #0e8a62;
+}
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #06080c;
+  --md-primary-fg-color--light: #141b28;
+  --md-primary-fg-color--dark: #000;
+  --md-primary-bg-color: #e9eef6;
+  --md-accent-fg-color: #4ff5b5;
+  --md-typeset-a-color: #4ff5b5;
+  --md-default-bg-color: #0a0e15;
+}
+.md-header__button.md-logo img { height: 1.6rem; }

@@ -1,0 +1,93 @@
+<!--
+title: ja4ke vs curl_cffi vs tls-client: measured side by side
+description: A reproducible comparison of ja4ke, curl_cffi and tls-client: JA4, HTTP/2 fingerprint, header order and speed against the real Chrome 159 and Firefox 162.
+path: /compare/
+priority: 0.9
+crumb: ja4ke vs curl_cffi vs tls-client
+-->
+<div class="page-head"><div class="wrap">
+  <div class="crumbs"><a href="/">ja4ke</a> / compare</div>
+  <h1>ja4ke vs curl_cffi vs <span class="grad" style="white-space:nowrap">tls-client.</span></h1>
+  <p class="lede">Measured on 2026-12-21 against the real browsers, with a script anyone can run. ja4ke 0.1, curl_cffi 0.17.1, tls-client 2.0.0, each with its newest Chrome and Firefox target.</p>
+  <div class="install"><span><span class="prompt">$ </span>python benchmarks/compare.py</span><button class="copy" data-copy="pip install ja4ke curl_cffi tls-client && python benchmarks/compare.py" aria-label="Copy the benchmark command"><span>Copy</span></button></div>
+</div></div>
+
+<section style="padding-top:24px">
+  <div class="wrap">
+    <div class="section-head">
+      <div class="kicker">What a server sees</div>
+      <h2>Fingerprint against the real browser</h2>
+      <p>Each library requested <a href="https://tls.peet.ws/api/all">tls.peet.ws</a>. The reference is the real browser: ja4ke's profiles were captured from Chrome 159.0.8154.112 and Firefox 162.0.1 the same day.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Library</th><th>Newest target</th><th>JA4 same as browser</th><th>HTTP/2 same</th><th>Header order same</th></tr></thead>
+        <tbody>
+          <tr><td><b>ja4ke</b></td><td><code>chrome-159-windows</code></td><td class="yes">yes</td><td class="yes">yes</td><td class="yes">yes</td></tr>
+          <tr><td>curl_cffi</td><td><code>chrome154</code></td><td class="yes">yes</td><td class="yes">yes</td><td><span class="no">no</span> <span class="dim">adds cache-control</span></td></tr>
+          <tr><td>tls-client</td><td><code>chrome_152</code></td><td class="yes">yes</td><td class="yes">yes</td><td><span class="no">no</span> <span class="dim">3 headers, user-agent: tls-client/2.0.0</span></td></tr>
+          <tr><td><b>ja4ke</b></td><td><code>firefox-162-windows</code></td><td class="yes">yes</td><td class="yes">yes</td><td class="yes">yes</td></tr>
+          <tr><td>curl_cffi</td><td><code>firefox160</code></td><td class="yes">yes</td><td class="yes">yes</td><td class="yes">yes</td></tr>
+          <tr><td>tls-client</td><td><code>firefox_148</code></td><td><span class="no">no</span> <span class="dim">t13d1917h2_4d8ed5baf28e_…</span></td><td class="yes">yes</td><td><span class="no">no</span> <span class="dim">as above</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="grid g3" style="margin-top:28px">
+      <div class="card"><h3 style="margin-top:0">TLS is solved for Chrome</h3><p>All three send Chrome's JA4. JA4 sorts the extensions, so it doesn't show everything: ja4ke also sends Chrome 159's exact extension contents (Trust Anchor IDs, ML-DSA signature algorithms), which the older targets predate.</p></div>
+      <div class="card"><h3 style="margin-top:0">Headers are where they differ</h3><p>tls-client sends only what you set, so its requests carry its own name. curl_cffi's <code>chrome154</code> adds <code>cache-control</code>, which Chrome sends only on a reload. ja4ke sends the captured headers for each kind of request, in order.</p></div>
+      <div class="card"><h3 style="margin-top:0">Version lag</h3><p>Chrome was at 159 and Firefox at 162. The newest targets elsewhere were Chrome 154 and 152, Firefox 160 and 148. ja4ke records a new version in under a minute, and a weekly job reports when a browser update changes its fingerprint.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="alt">
+  <div class="wrap">
+    <div class="section-head">
+      <div class="kicker">Beyond the first request</div>
+      <h2>A session is more than one ClientHello</h2>
+      <p>What ja4ke matches after the first request, each measured against the real browser.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Feature</th><th>ja4ke</th><th>curl_cffi</th><th>tls-client</th></tr></thead>
+        <tbody>
+          <tr><td>Profiles captured from the real browser, by a bundled tool</td><td class="yes">yes</td><td class="dim">fixed list per release</td><td class="dim">fixed list per release</td></tr>
+          <tr><td>Headers per request kind (page load, <code>fetch()</code>, WebSocket)</td><td class="yes">yes</td><td class="dim">one set</td><td class="dim">you set them</td></tr>
+          <tr><td>TLS resumption the way each browser resumes</td><td class="yes">yes</td><td class="dim">not measured</td><td class="dim">not measured</td></tr>
+          <tr><td>HTTP/3 with the browser's QUIC fingerprint, after <code>Alt-Svc</code></td><td class="yes">yes</td><td class="dim">not measured</td><td class="dim">not measured</td></tr>
+          <tr><td>WebSocket on its own HTTP/1.1 TLS connection, like the browser</td><td class="yes">yes</td><td class="dim">not measured</td><td class="dim">not measured</td></tr>
+          <tr><td>Edge and Brave captured from the real browsers</td><td class="yes">159 / 159</td><td class="dim">edge101, no Brave</td><td class="dim">brave_146, no Edge</td></tr>
+          <tr><td>Phones and tablets: iPhone, iPad, Android, Samsung Internet</td><td class="yes">yes</td><td class="dim">some</td><td class="dim">some</td></tr>
+          <tr><td>Run a token script or pass a JavaScript check</td><td class="yes"><code>run_js</code>, <code>browse()</code></td><td class="dim">no</td><td class="dim">no</td></tr>
+          <tr><td>Refuses a profile it can't reproduce exactly</td><td class="yes">yes</td><td class="dim">·</td><td class="dim">·</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="section-head">
+      <div class="kicker">Speed</div>
+      <h2>Fastest where it counts</h2>
+      <p>A local HTTPS server on 127.0.0.1, milliseconds per request, lower is better.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Library</th><th>GET on a kept connection</th><th>New session + handshake + GET</th><th>300 concurrent GETs (asyncio)</th></tr></thead>
+        <tbody>
+          <tr><td><b>ja4ke</b></td><td class="yes">0.16 ms</td><td>2.33 ms</td><td class="yes">58 ms</td></tr>
+          <tr><td>curl_cffi</td><td>0.24 ms</td><td class="yes">1.38 ms</td><td>81 ms</td></tr>
+          <tr><td>tls-client</td><td>0.29 ms</td><td>1.45 ms</td><td class="dim">n/a</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note" style="margin-top:22px">A new connection costs ja4ke about 1 ms more on Windows: BoringSSL's handshake through the async layer. Over a real network, round trips of tens of milliseconds dwarf it. On reused connections and under concurrency, ja4ke is the fastest of the three.</p>
+    <div class="cta" style="margin-top:30px">
+      <a class="btn btn-primary" href="https://github.com/Sheekovic/ja4ke/blob/main/benchmarks/compare.py">Run the benchmark yourself</a>
+      <a class="btn btn-ghost" href="https://github.com/Sheekovic/ja4ke/blob/main/docs/comparison.md">The full write-up</a>
+    </div>
+  </div>
+</section>

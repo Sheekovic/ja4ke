@@ -1,11 +1,15 @@
 <div align="center">
 
+<a href="https://ja4ke.com"><img src="https://ja4ke.com/assets/logo-mark.svg" width="96" height="96" alt="ja4ke"></a>
+
 # ja4ke
 
 **Requests that are indistinguishable from a real browser. Down to the last byte.**
 
 *Pronounced "ja-fake".* Python on top, Rust and BoringSSL underneath.
 No browser, no GPU, no Selenium: just `pip install` and go.
+
+**[ja4ke.com](https://ja4ke.com)** · [Docs](https://sheekovic.github.io/ja4ke/) · [Browser profiles](https://ja4ke.com/profiles/) · [vs curl_cffi & tls-client](https://ja4ke.com/compare/)
 
 [![wheels](https://github.com/Sheekovic/ja4ke/actions/workflows/wheels.yml/badge.svg)](https://github.com/Sheekovic/ja4ke/actions/workflows/wheels.yml)
 [![pypi](https://img.shields.io/pypi/v/ja4ke)](https://pypi.org/project/ja4ke/)

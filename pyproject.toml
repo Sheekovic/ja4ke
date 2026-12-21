@@ -17,7 +17,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Sheekovic/ja4ke"
+Homepage = "https://ja4ke.com"
+Source = "https://github.com/Sheekovic/ja4ke"
 Documentation = "https://sheekovic.github.io/ja4ke/"
 Issues = "https://github.com/Sheekovic/ja4ke/issues"
 
