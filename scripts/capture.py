@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -101,11 +102,19 @@ def browser_version(exe: str) -> str:
 
 IOS = False  # set by --ios-simulator
 DEVICE = "iPhone"  # or iPad: --ios-simulator ipad
+ANDROID = False  # set by --android-emulator
+# On Android the page is opened at this name, which the browser maps to
+# 10.0.2.2: the emulator's alias for the host's loopback, where ja4ke-capture
+# listens (TCP and UDP alike).
+ANDROID_HOST = "ja4ke.test"
+ANDROID_PACKAGES = {"chrome": "com.android.chrome", "firefox": "org.mozilla.firefox"}
 
 
 def platform_name() -> str:
     if IOS:
         return "ipados" if DEVICE == "iPad" else "ios"
+    if ANDROID:
+        return "android"
     return "windows" if WIN else "macos" if MAC else "linux"
 
 
@@ -192,13 +201,19 @@ def main() -> int:
                          "user agent and sec-ch-ua say Headless")
     ap.add_argument("--ios-simulator", nargs="?", const="iphone", choices=["iphone", "ipad"],
                     help="Safari: capture Safari in the newest iPhone (or iPad) simulator (Xcode) instead")
+    ap.add_argument("--android-emulator", action="store_true",
+                    help="Chrome or Firefox in the running Android emulator (adb): it is rooted, "
+                         "its browser data cleared and its flags set, so only an emulator is accepted")
     ap.add_argument("--throwaway-machine", action="store_true",
                     help="Safari: allowed to trust the capture certificate system-wide and to quit "
                          "Safari (it has no throwaway profile). Only on a disposable machine.")
     args = ap.parse_args()
 
-    global IOS, DEVICE
+    global IOS, DEVICE, ANDROID
     IOS = bool(args.ios_simulator)
+    ANDROID = args.android_emulator
+    if ANDROID and args.browser not in ANDROID_PACKAGES:
+        raise SystemExit(f"--android-emulator: one of {', '.join(ANDROID_PACKAGES)}")
     DEVICE = "iPad" if args.ios_simulator == "ipad" else "iPhone"
     if args.browser == "safari" and not args.throwaway_machine:
         raise SystemExit("safari: pass --throwaway-machine (it trusts the capture certificate "
@@ -207,6 +222,9 @@ def main() -> int:
         raise SystemExit("--ios-simulator: only for safari")
     if IOS:
         exe, version = "ios-simulator", ios_simulator()[1]
+    elif ANDROID:
+        exe = ANDROID_PACKAGES[args.browser]
+        version = android_setup(exe)
     else:
         exe = find_exe(args.browser, args.exe)
         version = browser_version(exe)
@@ -227,16 +245,18 @@ def main() -> int:
         m = wait_for(log, r"Certificate SHA-256: ([0-9A-F:]+)", 15)
         if not m:
             raise SystemExit("ja4ke-capture did not start:\n" + log.read_text(errors="replace"))
-        url = f"https://localhost:{args.port}/"
+        url = f"https://{ANDROID_HOST if ANDROID else 'localhost'}:{args.port}/"
         prof = work / "browser-profile"
         prof.mkdir()
-        if args.browser == "safari":
+        if ANDROID:
+            open_android(args.browser, url, args.port, work, cert_sha256=m.group(1))
+        elif args.browser == "safari":
             open_safari(work / "cert" / "cert.pem", url)
         elif args.browser == "firefox":
             cmd = firefox_command(exe, prof, args.port, m.group(1), args.headless, url)
         else:
             cmd = [exe, *chromium_flags(prof, args.headless), "--ignore-certificate-errors", url]
-        if args.browser != "safari":
+        if args.browser != "safari" and not ANDROID:
             browser = start(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             cap.wait(args.timeout)
@@ -248,6 +268,8 @@ def main() -> int:
             stop_by_folder(work / "browser-profile")
         if args.browser == "safari":
             quit_safari()
+        if ANDROID:
+            close_android(args.browser)
         stop(cap)
         time.sleep(1)  # let the browser release its files
         shutil.rmtree(work / "browser-profile", ignore_errors=True)
@@ -310,7 +332,7 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
     log = work / "capture.log"
     firefox = args.browser == "firefox"
     safari = args.browser == "safari"
-    host = "127.0.0.1" if firefox else "[::1]"
+    host = "127.0.0.1" if firefox or ANDROID else "[::1]"
     cmd = [capture_bin(args.capture_bin), "--quic", "--listen", f"{host}:{args.port}",
            "--wait", str(int(args.timeout)), "--out", str(out), "--cert-out", str(work / "cert")]
     alt_svc = None
@@ -323,8 +345,11 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
             raise SystemExit("ja4ke-capture --quic did not start:\n" + log.read_text(errors="replace"))
         prof = work / "browser-profile"
         prof.mkdir()
-        url = f"https://localhost:{args.port}/"
-        if safari:
+        url = f"https://{ANDROID_HOST if ANDROID else 'localhost'}:{args.port}/"
+        if ANDROID:
+            sha256 = ":".join(f"{b:02X}" for b in hashlib.sha256(base64.b64decode(m.group(2))).digest())
+            open_android(args.browser, url, args.port, work, cert_sha256=sha256, spki=m.group(1))
+        elif safari:
             # No switch forces Safari onto HTTP/3: a TCP server on the same
             # port announces it (Alt-Svc) and reloads the page until Safari
             # takes it.
@@ -344,7 +369,7 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
             cmd = [exe, *chromium_flags(prof, args.headless),
                    f"--origin-to-force-quic-on=localhost:{args.port}",
                    f"--ignore-certificate-errors-spki-list={m.group(1)}", url]
-        if not safari:
+        if not safari and not ANDROID:
             browser = start(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             cap.wait(args.timeout + 15)
@@ -356,6 +381,8 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
             stop_by_folder(work / "browser-profile")
         if safari:
             quit_safari()
+        if ANDROID:
+            close_android(args.browser)
         if alt_svc:
             alt_svc.close()
         stop(cap)
@@ -364,6 +391,84 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
     print(log.read_text(errors="replace"))
     shutil.rmtree(work, ignore_errors=True)
     return cap.returncode or 0
+
+
+def adb(*a: str, check: bool = True) -> str:
+    return subprocess.run(["adb", *a], check=check, capture_output=True, text=True).stdout.strip()
+
+
+def android_setup(package: str) -> str:
+    """Root the emulator (refusing a real device) and return the browser's
+    version."""
+    if adb("shell", "getprop", "ro.kernel.qemu") != "1":
+        raise SystemExit("--android-emulator: the adb device is not an emulator")
+    adb("root")
+    adb("wait-for-device")
+    # The browser reads its flags or config from /data/local/tmp.
+    adb("shell", "setenforce", "0", check=False)
+    m = re.search(r"versionName=(\S+)", adb("shell", "dumpsys", "package", package))
+    if not m:
+        raise SystemExit(f"{package} is not installed in the emulator")
+    return m.group(1)
+
+
+def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str,
+                 spki: str | None = None) -> None:
+    """Open `url` in the emulator's browser with fresh data. With `spki`
+    (the QUIC run) the browser is sent to HTTP/3 straight away."""
+    package = ANDROID_PACKAGES[browser]
+    adb("shell", "am", "force-stop", package)
+    adb("shell", "pm", "clear", package)  # a fresh profile, like a throwaway one on desktop
+    # Lets a release build read its command line / config from /data/local/tmp.
+    adb("shell", "am", "set-debug-app", "--persistent", package)
+    if browser == "chrome":
+        flags = ["_", "--no-first-run", "--disable-fre", "--no-default-browser-check",
+                 f'--host-resolver-rules="MAP {ANDROID_HOST} 10.0.2.2"']
+        if spki:
+            flags += [f"--origin-to-force-quic-on={ANDROID_HOST}:{port}",
+                      f"--ignore-certificate-errors-spki-list={spki}"]
+        else:
+            flags.append("--ignore-certificate-errors")
+        (work / "chrome-command-line").write_text(" ".join(flags) + "\n")
+        adb("push", str(work / "chrome-command-line"), "/data/local/tmp/chrome-command-line")
+        adb("shell", "chmod", "644", "/data/local/tmp/chrome-command-line")
+    else:
+        prefs = {
+            "browser.aboutwelcome.enabled": False,
+            "datareporting.policy.dataSubmissionEnabled": False,
+            # Every name resolves to the host's loopback.
+            "network.dns.forceResolve": "10.0.2.2",
+        }
+        if spki:
+            prefs |= {
+                "network.http.http3.alt-svc-mapping-for-testing": f"{ANDROID_HOST};h3=:{port}",
+                "network.http.http3.force-use-alt-svc-mapping-for-testing": True,
+                "network.http.http3.disable_when_third_party_roots_found": False,
+            }
+        prof = work / "android-profile"
+        prof.mkdir(exist_ok=True)
+        (prof / "cert_override.txt").write_text(
+            "# PSM Certificate Override Settings file\n# This is a generated file!  Do not edit.\n"
+            f"{ANDROID_HOST}:{port}:\tOID.2.16.840.1.101.3.4.2.1\t{cert_sha256}\t\n"
+        )
+        (prof / "user.js").write_text("".join(f"user_pref({json.dumps(k)}, {json.dumps(v)});\n"
+                                              for k, v in prefs.items()))
+        adb("shell", "rm", "-rf", "/data/local/tmp/ja4ke-profile")
+        adb("push", str(prof), "/data/local/tmp/ja4ke-profile")
+        adb("shell", "chmod", "-R", "777", "/data/local/tmp/ja4ke-profile")
+        # GeckoView's config file (JSON is YAML): this profile, and the prefs again.
+        config = work / "geckoview-config.yaml"
+        config.write_text(json.dumps({"args": ["-profile", "/data/local/tmp/ja4ke-profile"], "prefs": prefs}))
+        adb("push", str(config), f"/data/local/tmp/{package}-geckoview-config.yaml")
+        adb("shell", "chmod", "644", f"/data/local/tmp/{package}-geckoview-config.yaml")
+    adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url, package)
+
+
+def close_android(browser: str) -> None:
+    package = ANDROID_PACKAGES[browser]
+    adb("shell", "am", "force-stop", package, check=False)
+    adb("shell", "rm", "-f", "/data/local/tmp/chrome-command-line",
+        f"/data/local/tmp/{package}-geckoview-config.yaml", check=False)
 
 
 def ios_simulator() -> tuple[str, str]:
