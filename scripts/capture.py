@@ -104,6 +104,7 @@ def browser_version(exe: str) -> str:
 IOS = False  # set by --ios-simulator
 DEVICE = "iPhone"  # or iPad: --ios-simulator ipad
 ANDROID = False  # set by --android-emulator
+ACCEPT_TERMS = False  # set by --accept-terms
 # On Android the page is opened at this name, which the browser maps to
 # 10.0.2.2: the emulator's alias for the host's loopback, where ja4ke-capture
 # listens (TCP and UDP alike).
@@ -206,14 +207,18 @@ def main() -> int:
     ap.add_argument("--android-emulator", action="store_true",
                     help="Chrome or Firefox in the running Android emulator (adb): it is rooted, "
                          "its browser data cleared and its flags set, so only an emulator is accepted")
+    ap.add_argument("--accept-terms", action="store_true",
+                    help="Samsung Internet: tap Continue on its welcome screen, which accepts "
+                         "Samsung's Terms and Conditions and Privacy Notice (in the emulator)")
     ap.add_argument("--throwaway-machine", action="store_true",
                     help="Safari: allowed to trust the capture certificate system-wide and to quit "
                          "Safari (it has no throwaway profile). Only on a disposable machine.")
     args = ap.parse_args()
 
-    global IOS, DEVICE, ANDROID
+    global IOS, DEVICE, ANDROID, ACCEPT_TERMS
     IOS = bool(args.ios_simulator)
     ANDROID = args.android_emulator
+    ACCEPT_TERMS = args.accept_terms
     if ANDROID and args.browser not in ANDROID_PACKAGES:
         raise SystemExit(f"--android-emulator: one of {', '.join(ANDROID_PACKAGES)}")
     DEVICE = "iPad" if args.ios_simulator == "ipad" else "iPhone"
@@ -497,6 +502,8 @@ def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str
             box = android_address_bar(package)
             if box:
                 break
+            if browser == "samsung" and ACCEPT_TERMS:
+                android_tap_id(f"{package}:id/help_intro_vi_continue_button")
             android_dismiss()  # a first-run prompt in the way
         if box:
             adb("shell", "input", "tap", str(box[0]), str(box[1]))
@@ -546,6 +553,14 @@ def android_address_bar(package: str) -> tuple[int, int] | None:
         if cls == "android.widget.EditText":
             return xy
     return None
+
+
+def android_tap_id(resource_id: str) -> bool:
+    for _, rid, _, xy in android_nodes():
+        if rid == resource_id:
+            adb("shell", "input", "tap", str(xy[0]), str(xy[1]))
+            return True
+    return False
 
 
 DISMISS = ("Not now", "No thanks", "Skip", "Later", "Deny", "Don’t allow", "Don't allow")
