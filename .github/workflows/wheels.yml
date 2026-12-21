@@ -131,9 +131,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: dist
     runs-on: ubuntu-latest
-    # The pypi environment requires the maintainer's approval before this runs.
+    # The ja4ke environment requires the maintainer's approval before this runs.
     environment:
-      name: pypi
+      name: ja4ke # must match the "Environment name" of the PyPI trusted publisher
       url: https://pypi.org/project/ja4ke/
     permissions:
       id-token: write # PyPI trusted publishing, no token stored in the repository

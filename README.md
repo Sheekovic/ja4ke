@@ -8,6 +8,7 @@
 No browser, no GPU, no Selenium: just `pip install` and go.
 
 [![wheels](https://github.com/Sheekovic/ja4ke/actions/workflows/wheels.yml/badge.svg)](https://github.com/Sheekovic/ja4ke/actions/workflows/wheels.yml)
+[![pypi](https://img.shields.io/pypi/v/ja4ke)](https://pypi.org/project/ja4ke/)
 ![python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![platforms](https://img.shields.io/badge/linux%20%7C%20windows%20%7C%20macos-supported-brightgreen)
 
@@ -137,15 +138,13 @@ asyncio.run(main())
 
 ## Install
 
-> **Pre-release.** Wheels for Linux (x86_64, aarch64, `manylinux_2_28`), Windows and
-> macOS are built and tested by [CI](https://github.com/Sheekovic/ja4ke/blob/main/.github/workflows/wheels.yml); the PyPI release
-> follows. Until then, build from source (see [Develop](#develop)).
-
 ```
 pip install ja4ke
 ```
 
-One `abi3` wheel per platform covers Python 3.9 and newer. Nothing to compile on
+Wheels for Linux (x86_64 and aarch64, `manylinux_2_28`: Ubuntu 20.04+, Debian 11+,
+RHEL 8+), Windows (x64) and macOS (Apple Silicon and Intel). One `abi3` wheel per
+platform covers Python 3.9 and newer. Nothing to compile on
 the server: no Rust, no BoringSSL, no browser.
 
 ## Help ja4ke support every browser
@@ -221,7 +220,7 @@ public sites.
 - [x] Capture tool for TLS, HTTP/2 and headers, local or over the network
 - [x] Chrome 159, Firefox 162, Safari 26 (macOS)
 - [x] Wheel builds for Linux, Windows and macOS
-- [ ] PyPI release
+- [x] PyPI release
 - [ ] More profiles: Safari iOS, Chrome Android/macOS, Edge (**[you can help](#help-ja4ke-support-every-browser)**)
 - [ ] TLS session resumption, HTTP/1.1 keep-alive, HTTP/3 / QUIC
 
