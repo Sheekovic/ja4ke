@@ -138,7 +138,7 @@ asyncio.run(main())
 ## Install
 
 > **Pre-release.** Wheels for Linux (x86_64, aarch64, `manylinux_2_28`), Windows and
-> macOS are built and tested by [CI](.github/workflows/wheels.yml); the PyPI release
+> macOS are built and tested by [CI](https://github.com/Sheekovic/ja4ke/blob/main/.github/workflows/wheels.yml); the PyPI release
 > follows. Until then, build from source (see [Develop](#develop)).
 
 ```
@@ -227,7 +227,7 @@ public sites.
 
 ## License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
+Dual-licensed under [MIT](https://github.com/Sheekovic/ja4ke/blob/main/LICENSE-MIT) or [Apache-2.0](https://github.com/Sheekovic/ja4ke/blob/main/LICENSE-APACHE), at your
 option. Contributions are accepted under the same terms. BoringSSL
 (`vendor/btls-sys/deps/boringssl`) keeps its own license.
 
