@@ -386,9 +386,11 @@ pub struct HeaderProfile {
 const BUILTIN: &[(&str, &str)] = &[
     ("brave-159-windows", include_str!("../profiles/brave-159-windows.toml")),
     ("chrome-157-android", include_str!("../profiles/chrome-157-android.toml")),
+    ("chrome-159-android", include_str!("../profiles/chrome-159-android.toml")),
     ("chrome-159-linux", include_str!("../profiles/chrome-159-linux.toml")),
     ("chrome-159-macos", include_str!("../profiles/chrome-159-macos.toml")),
     ("chrome-159-windows", include_str!("../profiles/chrome-159-windows.toml")),
+    ("chrome-160-ios", include_str!("../profiles/chrome-160-ios.toml")),
     ("chrome-baseline", include_str!("../profiles/chrome-baseline.toml")),
     ("edge-159-windows", include_str!("../profiles/edge-159-windows.toml")),
     ("firefox-162-android", include_str!("../profiles/firefox-162-android.toml")),
@@ -399,6 +401,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("safari-26-ios", include_str!("../profiles/safari-26-ios.toml")),
     ("safari-26-ipados", include_str!("../profiles/safari-26-ipados.toml")),
     ("safari-26-macos", include_str!("../profiles/safari-26-macos.toml")),
+    ("safari-27-ios", include_str!("../profiles/safari-27-ios.toml")),
     ("safari-27-macos", include_str!("../profiles/safari-27-macos.toml")),
     ("samsung-31-android", include_str!("../profiles/samsung-31-android.toml")),
 ];

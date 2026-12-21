@@ -12,11 +12,30 @@
   QUIC and HTTP/3 are captured too (`--no-quic` to skip). No IP address is
   saved.
 
+### Browser profiles
+
+Captured from a real iPhone and a real Samsung Galaxy over Wi-Fi with
+`ja4ke-capture --serve`:
+
+| Profile | JA4 (TCP) | JA4 (QUIC) |
+|---|---|---|
+| `safari-27-ios` (new) | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `q13d0311h3_55b375c5d22e_f2a83c8e78ae` |
+| `chrome-160-ios` (new) | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `q13d0311h3_55b375c5d22e_f2a83c8e78ae` |
+| `chrome-159-android` (new) | `t13d1517h2_8daaf6152771_cb7bf5808d99` | `q13d0312h3_55b375c5d22e_178839b6cec1` |
+
+The same capture confirmed `samsung-31-android` and `firefox-162-android` on
+the real phone (same TLS and HTTP/2).
+
 ### Fixed
 
 - `Session.browse()` refuses a phone's profile (Android, iOS, iPadOS) with a
   `BrowseError`: it opened desktop Chrome, which the site saw as Windows,
   another device than the session's requests.
+- `ja4ke-capture`: one extension last in two shuffled QUIC hellos no longer
+  becomes `permute_keep_last` (it happens by chance; Chrome for Android's ECH
+  did). It takes Firefox's two-extension tail or three hellos agreeing.
+- The weekly capture's pull request is based on `main` as it is when the run
+  ends, so a workflow change pushed during the run no longer blocks it.
 
 ## [0.1.1] - 2026-12-21
 

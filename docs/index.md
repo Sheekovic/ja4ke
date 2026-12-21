@@ -20,14 +20,14 @@ with ja4ke.Session("chrome-159-windows") as s:
 
 ## Built-in profiles
 
-16 profiles, each one captured from the real browser on that platform, desktop
+19 profiles, each one captured from the real browser on that platform, desktop
 and mobile:
 
 | Browser | Windows | macOS | Linux | Android | iPhone / iPad |
 |---|---|---|---|---|---|
-| **Chrome** | `chrome-159-windows` | `chrome-159-macos` | `chrome-159-linux` | `chrome-157-android` | |
+| **Chrome** | `chrome-159-windows` | `chrome-159-macos` | `chrome-159-linux` | `chrome-159-android`<br>`chrome-157-android` | `chrome-160-ios` |
 | **Firefox** | `firefox-162-windows` | `firefox-162-macos` | `firefox-162-linux` | `firefox-162-android` | |
-| **Safari** | | `safari-26-macos`<br>`safari-27-macos` | | | `safari-26-ios`<br>`safari-26-ipados` |
+| **Safari** | | `safari-26-macos`<br>`safari-27-macos` | | | `safari-27-ios`<br>`safari-26-ios`<br>`safari-26-ipados` |
 | **Edge** | `edge-159-windows` | | | | |
 | **Brave** | `brave-159-windows` | | | | |
 | **Opera** | `opera-142-windows` | | | | |
@@ -39,7 +39,7 @@ GitHub's runners (real windows, Xcode's iOS simulator, the Android emulator) and
 flags any change.
 
 ```python
-s = ja4ke.Session("safari-26-ios")         # an iPhone
+s = ja4ke.Session("safari-27-ios")         # an iPhone
 s = ja4ke.Session("samsung-31-android")    # a Galaxy phone's browser
 ```
 
@@ -50,7 +50,9 @@ s = ja4ke.Session("samsung-31-android")    # a Galaxy phone's browser
     | `chrome-159-windows` | Chrome 159.0.8154.112 on Windows |
     | `chrome-159-macos` | Chrome 159.0.8154.59 on macOS 15 (GitHub runner) |
     | `chrome-159-linux` | Chrome 159.0.8154.112 on Ubuntu 24.04 (GitHub runner) |
+    | `chrome-159-android` | Chrome 159.0.8154.112 for Android on a real Samsung Galaxy (HTTP/3 from the emulator's Chrome 157) |
     | `chrome-157-android` | Chrome 157.0.8103.50 for Android (Android emulator, newest image) |
+    | `chrome-160-ios` | Chrome 160.0.8195.43 on a real iPhone, iOS 27.2.1 |
     | `edge-159-windows` | Microsoft Edge 159.0.4402.72 |
     | `brave-159-windows` | Brave 1.101.67 (Chromium 159) |
     | `opera-142-windows` | Opera 142.0.6098.45 (Chromium 159) |
@@ -60,6 +62,7 @@ s = ja4ke.Session("samsung-31-android")    # a Galaxy phone's browser
     | `firefox-162-android` | Firefox 162.0.1 for Android (Android emulator) |
     | `safari-26-macos` | Safari 26.6 on macOS 26 |
     | `safari-27-macos` | Safari 27.2 on macOS 26 (GitHub runner) |
+    | `safari-27-ios` | Safari 27.2 on a real iPhone, iOS 27.2.1 |
     | `safari-26-ios` | Safari 26.2 on iOS 26.2 (iOS simulator) |
     | `safari-26-ipados` | Safari 26.2 on iPadOS 26.2 (iPad simulator) |
     | `samsung-31-android` | Samsung Internet 31.0.0.81 (Chromium 148), Samsung's own build (Android emulator) |

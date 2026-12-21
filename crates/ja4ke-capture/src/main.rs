@@ -582,6 +582,12 @@ fn quic_profile(
             }
             tail.insert(0, last);
         }
+        // One extension last in two shuffles happens by chance about once in
+        // 150 captures (Chrome for Android's ECH did, 2026-12-21); Firefox's
+        // two-extension tail, or three hellos agreeing, does not.
+        if tail.len() < 2 && hellos.len() < 3 {
+            tail.clear();
+        }
         tls.permute_keep_last = tail;
     }
     // Made per connection from [quic] transport_parameters.

@@ -37,7 +37,7 @@ h1{{font-size:66px;line-height:1.04;letter-spacing:-2px;margin:46px 0 0;font-wei
 </style></head><body><div class="bg"></div><div class="grid"></div>
 <div class="c"><div class="brand">{MARK}<span class="w">ja<b>4</b>ke</span></div>
 <h1>Requests no server can tell from a <span class="g">real browser.</span></h1></div>
-<div class="m"><span><b>TLS</b> JA4</span><span><b>HTTP/2</b></span><span><b>HTTP/3</b> QUIC</span><span><b>16</b> browsers</span><span>pip install ja4ke</span></div>
+<div class="m"><span><b>TLS</b> JA4</span><span><b>HTTP/2</b></span><span><b>HTTP/3</b> QUIC</span><span><b>19</b> browsers</span><span>pip install ja4ke</span></div>
 </body></html>"""
 
 

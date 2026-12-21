@@ -62,14 +62,14 @@ New browser version out today? It can be supported today, by anyone.
 
 ## Every major browser, on every platform
 
-16 profiles out of the box, each one captured from the real browser on that
+19 profiles out of the box, each one captured from the real browser on that
 platform, desktop and mobile:
 
 | Browser | Windows | macOS | Linux | Android | iPhone / iPad |
 |---|---|---|---|---|---|
-| **Chrome** | `chrome-159-windows` | `chrome-159-macos` | `chrome-159-linux` | `chrome-157-android` | |
+| **Chrome** | `chrome-159-windows` | `chrome-159-macos` | `chrome-159-linux` | `chrome-159-android`<br>`chrome-157-android` | `chrome-160-ios` |
 | **Firefox** | `firefox-162-windows` | `firefox-162-macos` | `firefox-162-linux` | `firefox-162-android` | |
-| **Safari** | | `safari-26-macos`<br>`safari-27-macos` | | | `safari-26-ios`<br>`safari-26-ipados` |
+| **Safari** | | `safari-26-macos`<br>`safari-27-macos` | | | `safari-27-ios`<br>`safari-26-ios`<br>`safari-26-ipados` |
 | **Edge** | `edge-159-windows` | | | | |
 | **Brave** | `brave-159-windows` | | | | |
 | **Opera** | `opera-142-windows` | | | | |
@@ -81,7 +81,7 @@ GitHub's runners (real windows, Xcode's iOS simulator, the Android emulator) and
 flags any change, so the profiles keep up with browser updates.
 
 ```python
-s = ja4ke.Session("safari-26-ios")         # an iPhone
+s = ja4ke.Session("safari-27-ios")         # an iPhone
 s = ja4ke.Session("samsung-31-android")    # a Galaxy phone's browser
 print(ja4ke.builtin_profiles())             # all of them
 ```

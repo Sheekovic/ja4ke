@@ -37,9 +37,9 @@ browser on that platform:
 
 | Browser | Windows | macOS | Linux | Android | iPhone / iPad |
 |---|---|---|---|---|---|
-| Chrome | `chrome-159-windows` | `chrome-159-macos` | `chrome-159-linux` | `chrome-157-android` | |
+| Chrome | `chrome-159-windows` | `chrome-159-macos` | `chrome-159-linux` | `chrome-159-android`, `chrome-157-android` | `chrome-160-ios` |
 | Firefox | `firefox-162-windows` | `firefox-162-macos` | `firefox-162-linux` | `firefox-162-android` | |
-| Safari | | `safari-26-macos`, `safari-27-macos` | | | `safari-26-ios`, `safari-26-ipados` |
+| Safari | | `safari-26-macos`, `safari-27-macos` | | | `safari-27-ios`, `safari-26-ios`, `safari-26-ipados` |
 | Edge | `edge-159-windows` | | | | |
 | Brave | `brave-159-windows` | | | | |
 | Opera | `opera-142-windows` | | | | |
@@ -49,8 +49,8 @@ How to choose:
 
 - **Default**: `chrome-159-windows`, the most common browser on the web.
 - **Match the story the traffic tells.** A mobile site, an app's web API or a
-  mobile proxy (4G/5G IPs) wants a phone: `chrome-157-android`,
-  `safari-26-ios` or `samsung-31-android`. A desktop or datacenter proxy
+  mobile proxy (4G/5G IPs) wants a phone: `chrome-159-android`,
+  `safari-27-ios` or `samsung-31-android`. A desktop or datacenter proxy
   fits a desktop profile better than a phone.
 - **A site that blocks Chrome-like clients** can be tried with Firefox
   (`firefox-162-windows`) or Safari (`safari-26-macos`), whose TLS stacks
