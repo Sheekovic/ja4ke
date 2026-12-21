@@ -26,6 +26,7 @@ with ja4ke.Session("chrome-159-windows") as s:
 | `edge-159-windows` | Microsoft Edge 159.0.4402.72 |
 | `brave-159-windows` | Brave 1.101.67 (Chromium 159) |
 | `firefox-162-windows` | Firefox 162.0.1 |
+| `chrome-157-android` | Chrome 157 for Android (Android emulator, newest image), HTTP/3 included |
 | `firefox-162-android` | Firefox 162.0.1 for Android (Android emulator), HTTP/3 included |
 | `safari-26-macos` | Safari 26 on macOS, HTTP/3 included |
 | `safari-26-ipados` | Safari 26.2 on iPadOS 26.2 (iPad simulator), HTTP/3 included |

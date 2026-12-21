@@ -49,9 +49,9 @@ jobs:
           - { os: ubuntu-24.04, browser: firefox, id: firefox-Android, extra: --android-emulator }
           # Chrome: the newest Google APIs image has the most recent Chrome.
           - { os: ubuntu-24.04, browser: chrome, id: chrome-Android, extra: --android-emulator, image: "android-38.0-beta2;google_apis_ps16k" }
-          # Samsung Internet from Galaxy Store's server (arm64, run through the
-          # image's ARM translation).
-          - { os: ubuntu-24.04, browser: samsung, id: samsung-Android, extra: --android-emulator, image: "android-38.0-beta2;google_apis_ps16k" }
+          # Samsung Internet (--android-emulator samsung) is left out: its first
+          # start asks to accept Samsung's terms, which the capture does not do
+          # on its own.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:

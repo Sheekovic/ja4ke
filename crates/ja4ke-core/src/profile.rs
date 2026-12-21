@@ -385,6 +385,7 @@ pub struct HeaderProfile {
 
 const BUILTIN: &[(&str, &str)] = &[
     ("brave-159-windows", include_str!("../profiles/brave-159-windows.toml")),
+    ("chrome-157-android", include_str!("../profiles/chrome-157-android.toml")),
     ("chrome-159-linux", include_str!("../profiles/chrome-159-linux.toml")),
     ("chrome-159-macos", include_str!("../profiles/chrome-159-macos.toml")),
     ("chrome-159-windows", include_str!("../profiles/chrome-159-windows.toml")),
