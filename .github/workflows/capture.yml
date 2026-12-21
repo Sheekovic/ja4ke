@@ -48,6 +48,7 @@ jobs:
           - { os: ubuntu-24.04, browser: chrome, id: chrome-Android, extra: --android-emulator }
           - { os: ubuntu-24.04, browser: firefox, id: firefox-Android, extra: --android-emulator }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -70,12 +71,17 @@ jobs:
           echo no | "$sdk/avdmanager" create avd -n ja4ke -k "$img" --force
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          ls -l /dev/kvm
           nohup "$ANDROID_HOME/emulator/emulator" -avd ja4ke -no-window -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
-          adb wait-for-device
-          for i in $(seq 120); do
-            [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && break; sleep 5
+          booted=
+          for i in $(seq 90); do
+            if [ "$(timeout 10 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
+              booted=1; break
+            fi
+            sleep 5
           done
+          if [ -z "$booted" ]; then echo "the emulator did not boot:"; cat emulator.log; exit 1; fi
           adb shell getprop ro.build.version.release
       - name: Update the browser to the current release
         shell: bash
