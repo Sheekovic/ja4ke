@@ -1,8 +1,13 @@
-# Builds ja4ke wheels for Linux (x86_64, aarch64), Windows (x64) and macOS
-# (arm64, x86_64), tests them (the Intel macOS wheel is built but not run), and
+# Builds ja4ke wheels for Linux (glibc and musl; x86_64, aarch64), Windows
+# (x64, arm64) and macOS (arm64, x86_64), free-threaded wheels (3.13t, 3.14t),
+# and the sdist; tests them (the Intel macOS wheel is built but not run), and
 # publishes to PyPI on a version tag (v0.1.0, ...).
 #
-# ubuntu-24.04-arm runners are free for public repositories.
+# Linux needs glibc 2.28 (RHEL 8, Debian 10, Ubuntu 18.10 and newer) or musl
+# 1.2 (Alpine 3.13+). manylinux2014 (glibc 2.17, CentOS 7, end of life since
+# June 2024) is not built: its compilers are too old for current BoringSSL.
+#
+# ubuntu-24.04-arm and windows-11-arm runners are free for public repositories.
 name: wheels
 
 on:
@@ -30,7 +35,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           manylinux: "2_28"
-          args: --release --out dist -m bindings/python/Cargo.toml
+          args: --release --out dist
           # The manylinux_2_28 image is AlmaLinux 8 with gcc-toolset; BoringSSL
           # also needs CMake, and bindgen needs libclang.
           before-script-linux: dnf install -y cmake clang clang-libs git perl
@@ -39,20 +44,127 @@ jobs:
           name: wheel-linux-${{ matrix.target }}
           path: dist
 
+  musllinux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64 }
+          - { runner: ubuntu-24.04-arm, target: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        env:
+          # Build scripts must be able to dlopen libclang (bindgen), which a
+          # statically linked musl binary cannot.
+          RUSTFLAGS: -C target-feature=-crt-static
+        with:
+          target: ${{ matrix.target }}
+          manylinux: musllinux_1_2
+          container: quay.io/pypa/musllinux_1_2_${{ matrix.target }}
+          args: --release --out dist
+          before-script-linux: apk add --no-cache cmake clang clang-dev clang-libs llvm-dev perl git linux-headers
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-musllinux-${{ matrix.target }}
+          path: dist
+      - name: Test in Alpine
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w python:3.12-alpine sh -c \
+            "pip install -q --no-index --find-links dist ja4ke && pip install -q pytest && cd bindings/python/tests && python -m pytest -q"
+
   windows:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, target: x64, arch: x64 }
+          - { runner: windows-11-arm, target: aarch64, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - uses: ilammy/setup-nasm@v1
+        if: matrix.arch == 'x64'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.arch }}
       - uses: PyO3/maturin-action@v1
         env:
           LIBCLANG_PATH: C:\Program Files\LLVM\bin
         with:
-          target: x64
-          args: --release --out dist -m bindings/python/Cargo.toml
+          target: ${{ matrix.target }}
+          args: --release --out dist
       - uses: actions/upload-artifact@v7
         with:
-          name: wheel-windows-x64
+          name: wheel-windows-${{ matrix.arch }}
+          path: dist
+
+  # abi3 wheels do not load on free-threaded Python: one wheel per version.
+  freethreaded:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, name: linux-x86_64 }
+          - { runner: windows-latest, name: windows-x64 }
+          - { runner: macos-15, name: macos-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: |
+            3.13t
+            3.14t
+      - uses: PyO3/maturin-action@v1
+        if: runner.os == 'Linux'
+        with:
+          manylinux: "2_28"
+          args: --release --out dist -i python3.13t python3.14t
+          before-script-linux: dnf install -y cmake clang clang-libs git perl
+      - uses: PyO3/maturin-action@v1
+        if: runner.os != 'Linux'
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        with:
+          args: --release --out dist -i python3.13t python3.14t
+      - name: Test on 3.14t, GIL off
+        shell: bash
+        env:
+          PYTHON_GIL: "0"
+        run: |
+          python3.14t -m pip install --no-index --find-links dist ja4ke && python3.14t -m pip install pytest
+          cd bindings/python/tests && python3.14t -m pytest -q -W error::RuntimeWarning
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-freethreaded-${{ matrix.name }}
+          path: dist
+
+  sdist:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - name: The patched BoringSSL is inside
+        run: tar -tzf dist/*.tar.gz | grep -q "vendor/btls-sys/patches/ja4ke.patch"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build and test from the sdist alone
+        run: |
+          sudo apt-get install -y -q cmake clang libclang-dev
+          python -m pip install dist/*.tar.gz pytest
+          cd bindings/python/tests && python -m pytest -q
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
           path: dist
 
   macos:
@@ -69,7 +181,7 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist -m bindings/python/Cargo.toml
+          args: --release --out dist
       - uses: actions/upload-artifact@v7
         with:
           name: wheel-macos-${{ matrix.target }}
@@ -85,6 +197,7 @@ jobs:
           - { os: ubuntu-24.04, wheel: wheel-linux-x86_64, python: "3.13" }
           - { os: ubuntu-24.04-arm, wheel: wheel-linux-aarch64, python: "3.12" }
           - { os: windows-latest, wheel: wheel-windows-x64, python: "3.12" }
+          - { os: windows-11-arm, wheel: wheel-windows-arm64, python: "3.12" }
           - { os: macos-15, wheel: wheel-macos-aarch64, python: "3.12" }
     runs-on: ${{ matrix.os }}
     steps:
@@ -109,7 +222,7 @@ jobs:
   # All wheels in one artifact, on every run, so the release path is tested
   # long before a release.
   dist:
-    needs: test
+    needs: [test, musllinux, freethreaded, sdist]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -117,10 +230,16 @@ jobs:
           pattern: wheel-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdist
+          path: dist
       - name: Check the wheels
         run: |
           ls -l dist
-          test "$(ls dist/*.whl | wc -l)" -eq 5
+          # 8 abi3 wheels + 3 platforms x 2 free-threaded versions, and the sdist.
+          test "$(ls dist/*.whl | wc -l)" -eq 14
+          test "$(ls dist/*.tar.gz | wc -l)" -eq 1
           python3 -m pip install -q twine && python3 -m twine check --strict dist/*
       - uses: actions/upload-artifact@v7
         with:
@@ -150,4 +269,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           awk -v v="${GITHUB_REF_NAME#v}" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/*.whl --repo "$GITHUB_REPOSITORY" --title "ja4ke $GITHUB_REF_NAME" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" dist/*.whl dist/*.tar.gz --repo "$GITHUB_REPOSITORY" --title "ja4ke $GITHUB_REF_NAME" --notes-file notes.md

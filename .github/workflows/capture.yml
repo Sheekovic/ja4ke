@@ -1,0 +1,106 @@
+# Every week: capture the current Chrome, Firefox and Edge on Linux, macOS and
+# Windows with ja4ke-capture (real windows, not headless) and compare them with
+# the built-in profiles. A difference (a browser update changed its
+# fingerprint) fails the run and opens an issue; the captured profiles are
+# kept as artifacts either way, ready to add to crates/ja4ke-core/profiles.
+name: capture
+
+on:
+  schedule:
+    - cron: "17 5 * * 1" # Mondays 05:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, browser: chrome }
+          - { os: ubuntu-24.04, browser: firefox }
+          - { os: macos-15, browser: chrome }
+          - { os: macos-15, browser: firefox }
+          - { os: windows-latest, browser: chrome }
+          - { os: windows-latest, browser: firefox }
+          - { os: windows-latest, browser: edge }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+      - name: Build ja4ke-capture
+        run: cargo build --release -p ja4ke-capture
+      - name: Update the browser to the current release
+        shell: bash
+        run: |
+          case "$RUNNER_OS-${{ matrix.browser }}" in
+            Linux-chrome)
+              wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+              sudo apt-get install -y -q /tmp/chrome.deb ;;
+            Linux-firefox)
+              # Mozilla's own build (not the snap), as most Linux users get it.
+              wget -q -O /tmp/ff.tar.xz "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US"
+              sudo rm -rf /opt/firefox && sudo tar -xJf /tmp/ff.tar.xz -C /opt
+              echo "EXE=/opt/firefox/firefox" >> "$GITHUB_ENV" ;;
+            macOS-chrome) brew install --cask --force google-chrome ;;
+            macOS-firefox) brew install --cask --force firefox ;;
+            *) echo "using the runner's ${{ matrix.browser }} (kept current by the image)" ;;
+          esac
+      - name: Capture and compare with the newest built-in profile
+        id: capture
+        shell: bash
+        run: |
+          mkdir -p out
+          exe=()
+          if [ -n "${EXE:-}" ]; then exe=(--exe "$EXE"); fi
+          run=(python scripts/capture.py ${{ matrix.browser }} "${exe[@]}" --timeout 120
+               --compare crates/ja4ke-core/profiles)
+          # QUIC/HTTP3 too for Chromium browsers (needs IPv6 loopback).
+          case "${{ matrix.browser }}" in chrome|edge|brave) run+=(--quic) ;; esac
+          # Linux runners have no display: a virtual one, so the window is real.
+          if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run -a "${run[@]}"); fi
+          set +e
+          "${run[@]}" --out "out/${{ matrix.browser }}-${{ runner.os }}.toml" 2>&1 | tee out/${{ matrix.browser }}-${{ runner.os }}.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" = 3 ]; then
+            echo "drift=true" >> "$GITHUB_OUTPUT"
+            { echo "### ${{ matrix.browser }} on ${{ runner.os }}: fingerprint changed"; echo '```';
+              grep -A 200 "difference(s) from" out/*.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" != 0 ]; then
+            exit "$status"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: capture-${{ matrix.browser }}-${{ runner.os }}
+          path: out
+      - name: Fail on drift
+        if: steps.capture.outputs.drift == 'true'
+        run: exit 1
+
+  report:
+    needs: capture
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the drift issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Browser fingerprint drift"
+          body="The weekly capture found browsers whose fingerprint no longer matches a built-in profile: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (captured profiles are in its artifacts)."
+          n=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number -q '.[0].number')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

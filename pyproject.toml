@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "ja4ke"
 description = "HTTP client that looks exactly like a real browser: TLS, HTTP/2 and headers"
-readme = "../../README.md"
+readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT OR Apache-2.0"
 dynamic = ["version"]
@@ -21,6 +21,13 @@ Homepage = "https://github.com/Sheekovic/ja4ke"
 Issues = "https://github.com/Sheekovic/ja4ke/issues"
 
 [tool.maturin]
-python-source = "python"
+manifest-path = "bindings/python/Cargo.toml"
+python-source = "bindings/python/python"
 module-name = "ja4ke._ja4ke"
 features = ["pyo3/extension-module"]
+# The patched BoringSSL that [patch.crates-io] points to, so a source build
+# sends the same fingerprint as the wheels.
+include = [
+    { path = "vendor/btls-sys/**/*", format = "sdist" },
+    { path = "vendor/quinn-proto/**/*", format = "sdist" },
+]

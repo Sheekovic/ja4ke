@@ -14,3 +14,8 @@ rustls.workspace = true
 rcgen.workspace = true
 hpack.workspace = true
 sha2.workspace = true
+sha1 = "0.10"
+base64 = "0.23"
+# --quic: HTTP/3 server for capturing a browser's QUIC and HTTP/3.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
+tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync"] }

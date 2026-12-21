@@ -1,0 +1,47 @@
+# Every day: the tests that talk to public servers (tls.peet.ws, Cloudflare,
+# Google, a WebSocket echo server). They check that what real servers see is
+# each profile's fingerprint, and catch breakage from the outside world
+# (a server change, a CDN rejecting a fingerprint). On pushes these tests run
+# only in the wheel workflow's test job.
+name: network
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: BoringSSL build tools
+        run: sudo apt-get install -y -q cmake clang libclang-dev
+      - name: Rust tests, public servers included
+        env:
+          JA4KE_NETWORK: "1"
+        run: cargo test -p ja4ke-client --test network --test clienthello -- --nocapture
+
+  python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: The released wheel from PyPI (what users run today)
+        shell: bash
+        run: python -m pip install ja4ke pytest
+      - name: Tests against public servers
+        shell: bash
+        env:
+          JA4KE_NETWORK: "1"
+        # The profile checks cover whichever profiles the installed release has.
+        run: cd bindings/python/tests && python -m pytest -q -k "peet or network"

@@ -20,6 +20,25 @@ pub enum ClientError {
     TooManyRedirects(usize),
     #[error("cookies: {0}")]
     Cookies(String),
+    #[error("the server closed the connection before responding")]
+    ConnectionClosed,
+    #[error("WebSocket: {0}")]
+    WebSocket(String),
+}
+
+impl ClientError {
+    /// Errors where trying again on a new connection may succeed.
+    pub fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            ClientError::Io(_)
+                | ClientError::Http2(_)
+                | ClientError::ConnectionClosed
+                | ClientError::Tls(_)
+                | ClientError::Proxy(_)
+                | ClientError::Timeout(_)
+        )
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;

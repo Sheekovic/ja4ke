@@ -15,7 +15,7 @@ pub type TlsStream = StreamOwned<ServerConnection, Prefixed>;
 /// Server config with a new self-signed certificate for `localhost` and `host`,
 /// offering h2. Also returns the certificate's SHA-256 fingerprint
 /// (`AB:CD:...`), which the browser's certificate warning lets you check.
-pub fn server_config(host: &str) -> Result<(Arc<ServerConfig>, String), Box<dyn Error>> {
+pub fn server_config(host: &str, allow_0rtt: bool) -> Result<(Arc<ServerConfig>, String), Box<dyn Error>> {
     let mut names = vec!["localhost".to_string()];
     if host != "localhost" {
         names.push(host.to_string());
@@ -38,6 +38,9 @@ pub fn server_config(host: &str) -> Result<(Arc<ServerConfig>, String), Box<dyn 
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    // Tickets that allow 0-RTT, so a resumed hello shows whether the browser
+    // offers early data when a server permits it.
+    config.max_early_data_size = if allow_0rtt { 16384 } else { 0 };
     Ok((Arc::new(config), fingerprint))
 }
 

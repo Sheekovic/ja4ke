@@ -14,18 +14,26 @@ from ._ja4ke import (
     ProxyError,
     RequestError,
     Timeout,
+    JSError,
     TLSError,
     TooManyRedirects,
     __version__,
     builtin_profiles,
     ja4_from_client_hello,
 )
+from ._browse import BrowseError, BrowseResult
+from ._forms import BasicAuth, BearerAuth, accept_language
+from ._js import run_js
+from ._stream import AsyncStreamResponse, ServerSentEvent, StreamResponse
+from ._websocket import AsyncWebSocket, WebSocket, WebSocketClosed
 from .session import (
     AsyncSession,
+    ConsistencyWarning,
     Headers,
     HTTPStatusError,
     Response,
     Session,
+    consistency_problems,
     get,
     post,
     request,
@@ -33,8 +41,20 @@ from .session import (
 
 __all__ = [
     "AsyncSession",
+    "AsyncStreamResponse",
+    "AsyncWebSocket",
+    "BasicAuth",
+    "BearerAuth",
+    "BrowseError",
+    "BrowseResult",
+    "ConsistencyWarning",
+    "ServerSentEvent",
+    "StreamResponse",
+    "accept_language",
+    "consistency_problems",
     "Headers",
     "HTTPStatusError",
+    "JSError",
     "Profile",
     "ProxyError",
     "RequestError",
@@ -43,10 +63,13 @@ __all__ = [
     "TLSError",
     "Timeout",
     "TooManyRedirects",
+    "WebSocket",
+    "WebSocketClosed",
     "__version__",
     "builtin_profiles",
     "get",
     "ja4_from_client_hello",
     "post",
     "request",
+    "run_js",
 ]

@@ -92,6 +92,11 @@ impl ClientHello {
     pub fn ja4(&self) -> Ja4 {
         Ja4::compute(&self.ja4_input())
     }
+
+    /// JA4 of a ClientHello sent over QUIC (`q` instead of `t`).
+    pub fn ja4_quic(&self) -> Ja4 {
+        Ja4::compute(&Ja4Input { transport: 'q', ..self.ja4_input() })
+    }
 }
 
 fn version_code(v: u16) -> &'static str {

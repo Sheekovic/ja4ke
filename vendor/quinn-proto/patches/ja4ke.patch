@@ -1,0 +1,112 @@
+diff -ru a/src/config/transport.rs b/src/config/transport.rs
+--- a/src/config/transport.rs	2026-12-21 04:13:03.898931600 +0200
++++ b/src/config/transport.rs	2026-12-21 04:15:05.664029400 +0200
+@@ -50,6 +50,8 @@
+     pub(crate) datagram_send_buffer_size: usize,
+     #[cfg(test)]
+     pub(crate) deterministic_packet_numbers: bool,
++    /// ja4ke: Chrome's "chaos protection" of the client's first flight.
++    pub(crate) chaos_protection: bool,
+ 
+     pub(crate) congestion_controller_factory: Arc<dyn congestion::ControllerFactory + Send + Sync>,
+ 
+@@ -309,6 +311,15 @@
+         self
+     }
+ 
++    /// ja4ke: lay out the client's ClientHello the way Chrome does (its
++    /// "chaos protection"): the CRYPTO data cut into pieces of random size,
++    /// sent in random order across the first-flight packets, with PING and
++    /// PADDING frames in between. Off by default.
++    pub fn chaos_protection(&mut self, enabled: bool) -> &mut Self {
++        self.chaos_protection = enabled;
++        self
++    }
++
+     /// Whether to force every packet number to be used
+     ///
+     /// By default, packet numbers are occasionally skipped to ensure peers aren't ACKing packets
+@@ -396,6 +407,7 @@
+             datagram_send_buffer_size: 1024 * 1024,
+             #[cfg(test)]
+             deterministic_packet_numbers: false,
++            chaos_protection: false,
+ 
+             congestion_controller_factory: Arc::new(congestion::CubicConfig::default()),
+ 
+@@ -432,6 +444,7 @@
+             datagram_send_buffer_size,
+             #[cfg(test)]
+                 deterministic_packet_numbers: _,
++                chaos_protection: _,
+             congestion_controller_factory: _,
+             enable_segmentation_offload,
+             qlog_sink,
+diff -ru a/src/connection/mod.rs b/src/connection/mod.rs
+--- a/src/connection/mod.rs	2026-12-21 04:13:03.917788200 +0200
++++ b/src/connection/mod.rs	2026-12-21 04:13:04.007932200 +0200
+@@ -2175,6 +2175,28 @@
+             }
+             self.spaces[space].crypto_offset += outgoing.len() as u64;
+             trace!("wrote {} {:?} CRYPTO bytes", outgoing.len(), space);
++            if space == SpaceId::Initial
++                && offset == 0
++                && self.side.is_client()
++                && self.config.chaos_protection
++            {
++                // ja4ke: the ClientHello in pieces of random size, in random order.
++                let mut pieces = Vec::new();
++                let mut data = outgoing;
++                let mut at = offset;
++                while !data.is_empty() {
++                    let len = self.rng.random_range(1..=data.len().min(700));
++                    let piece = data.split_to(len);
++                    pieces.push(frame::Crypto { offset: at, data: piece });
++                    at += len as u64;
++                }
++                for i in (1..pieces.len()).rev() {
++                    let j = self.rng.random_range(0..=i);
++                    pieces.swap(i, j);
++                }
++                self.spaces[space].pending.crypto.extend(pieces);
++                continue;
++            }
+             self.spaces[space].pending.crypto.push_back(frame::Crypto {
+                 offset,
+                 data: outgoing,
+@@ -3261,7 +3283,26 @@
+         }
+ 
+         // CRYPTO
++        let chaos = space_id == SpaceId::Initial
++            && self.side.is_client()
++            && self.config.chaos_protection;
+         while buf.len() + frame::Crypto::SIZE_BOUND < max_size && !is_0rtt {
++            if chaos && !space.pending.crypto.is_empty() {
++                // ja4ke: PING and PADDING frames between the pieces.
++                for _ in 0..self.rng.random_range(0..3u8) {
++                    if buf.len() + 1 + frame::Crypto::SIZE_BOUND + 16 >= max_size {
++                        break;
++                    }
++                    if self.rng.random_bool(0.6) {
++                        buf.write(frame::FrameType::PING);
++                        self.stats.frame_tx.ping += 1;
++                    } else {
++                        let room = max_size - buf.len() - frame::Crypto::SIZE_BOUND - 16;
++                        let n = self.rng.random_range(1..=room.min(64));
++                        buf.extend(std::iter::repeat_n(0u8, n));
++                    }
++                }
++            }
+             let mut frame = match space.pending.crypto.pop_front() {
+                 Some(x) => x,
+                 None => break,
+diff -ru a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs	2026-12-21 04:13:03.908040000 +0200
++++ b/src/lib.rs	2026-12-21 04:19:29.067627600 +0200
+@@ -1,3 +1,5 @@
++// ja4ke: upstream code; its deprecation warnings are not ours to fix here.
++#![allow(deprecated)]
+ //! Low-level protocol logic for the QUIC protoocol
+ //!
+ //! quinn-proto contains a fully deterministic implementation of QUIC protocol logic. It contains

@@ -1,5 +1,61 @@
 # Changelog
 
+## [Unreleased]
+
+### Browser profiles
+
+| Profile | JA4 (TCP) | JA4 (QUIC) |
+|---|---|---|
+| `chrome-159-windows` | `t13d1517h2_8daaf6152771_cb7bf5808d99` | `q13d0312h3_55b375c5d22e_178839b6cec1` |
+| `edge-159-windows` (new) | `t13d1516h2_8daaf6152771_806a8c22fdea` | `q13d0311h3_55b375c5d22e_653d80c3fe9d` |
+| `brave-159-windows` (new) | `t13d1516h2_8daaf6152771_806a8c22fdea` | `q13d0311h3_55b375c5d22e_653d80c3fe9d` |
+
+Chrome, Edge and Brave gained a measured `[quic]` section; Chrome, Edge, Brave
+and Firefox their measured WebSocket handshake.
+
+### HTTP
+
+- **HTTP/3 over QUIC**, with the browser's QUIC fingerprint: TLS inside QUIC,
+  transport parameters (shuffled, with GREASE), connection ID lengths, Initial
+  size, Chrome's "chaos protection" CRYPTO frame layout, HTTP/3 SETTINGS,
+  GREASE frame, `PRIORITY_UPDATE` and QPACK headers. `http3="auto"` (default:
+  after `Alt-Svc`, in the background, like Chrome), `"always"` or `"off"`.
+  Never through a proxy; a failed origin falls back to TCP for 5 minutes.
+- Intermediate certificates seen in verified chains are kept to build later
+  chains, as Chrome does (some servers send only the leaf once Trust Anchor
+  IDs are offered).
+- TLS session resumption on later connections and the browser's 0-RTT offer
+  (no early data is sent).
+- HTTP/1.1 keep-alive and pooling, up to 6 connections per host; Happy
+  Eyeballs connection racing.
+- Streaming responses (`Session.stream`, `AsyncSession.stream`),
+  `download()`, server-sent events (`events()`).
+- WebSockets (`Session.websocket`) with the browser's upgrade request, TLS and
+  `permessage-deflate`.
+- File uploads (`files=`) in the browser's multipart format; Basic and Bearer
+  auth; client certificates (`cert=`); retries; per-request `timeout`,
+  `proxy` and `allow_redirects`.
+- `locale=` for `accept-language`, and `ConsistencyWarning` when custom
+  headers contradict the profile.
+
+### JavaScript
+
+- `ja4ke.run_js()`: run a page's script in an embedded QuickJS (no browser).
+- `Session.browse()`: open a page once in the profile's real browser (Chrome,
+  Edge or Brave, through the session's proxy, headless optional) and carry its
+  cookies on over HTTP.
+
+### Tools, packaging and docs
+
+- `ja4ke-capture --quic` and `scripts/capture.py --quic` record a browser's
+  QUIC and HTTP/3 layer; `scripts/capture.py` drives a browser unattended;
+  `--compare` reports drift; a scheduled workflow captures the stable
+  browsers and opens an issue on drift.
+- Wheels for musl (Alpine), Windows ARM64 and free-threaded Python
+  3.13t/3.14t, and an sdist.
+- A documentation site, a comparison with curl_cffi and tls-client, benchmarks,
+  fuzzing targets, daily network tests, and an AI skill (`skills/ja4ke`).
+
 ## [0.1.0] - 2026-12-21
 
 First release.

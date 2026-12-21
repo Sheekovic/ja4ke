@@ -6,14 +6,26 @@
 //! - [`Session`] adds HTTP/2 (or HTTP/1.1), cookies, redirects, proxies and the
 //!   headers a browser sends for page loads and `fetch()` calls.
 
+pub mod body;
 mod decode;
 pub mod error;
+#[doc(hidden)]
+pub mod fuzzing;
 mod h1;
 mod h2conn;
 pub mod net;
 pub mod session;
 pub mod tls;
+pub(crate) mod quic;
+#[cfg(feature = "js")]
+pub mod js;
+pub mod ws;
 
 pub use error::{ClientError, Result};
-pub use session::{CookieInfo, RequestKind, RequestOptions, Response, Session, SessionConfig};
-pub use tls::{TlsConnector, TlsError};
+pub use body::Body;
+pub use session::{
+    CookieInfo, Http3Mode, RequestKind, RequestOptions, Response, Session, SessionConfig, StreamingResponse,
+    WebSocketOptions,
+};
+pub use ws::{Message, WebSocket};
+pub use tls::{ClientCert, TlsConnector, TlsError, TlsOptions};

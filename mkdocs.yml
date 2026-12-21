@@ -1,0 +1,30 @@
+site_name: ja4ke
+site_description: An HTTP client that looks exactly like a real browser
+repo_url: https://github.com/Sheekovic/ja4ke
+edit_uri: edit/main/docs/
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.sections
+  palette:
+    - scheme: default
+      toggle: { icon: material/brightness-7, name: Dark mode }
+    - scheme: slate
+      toggle: { icon: material/brightness-4, name: Light mode }
+markdown_extensions:
+  - admonition
+  - tables
+  - toc: { permalink: true }
+  - pymdownx.highlight
+  - pymdownx.superfences
+nav:
+  - Home: index.md
+  - Guide:
+      - Sessions and requests: guide/sessions.md
+      - Streaming, downloads and events: guide/streaming.md
+      - WebSockets: guide/websockets.md
+      - HTTP/3 and QUIC: guide/http3.md
+      - Profiles and capturing a browser: guide/profiles.md
+  - ja4ke vs curl_cffi and tls-client: comparison.md
+  - JavaScript: javascript.md

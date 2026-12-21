@@ -16,7 +16,9 @@ use std::thread;
 use std::time::Duration;
 
 mod h2;
+mod quic;
 mod tls;
+mod ws;
 
 use clap::Parser;
 use h2::{CapturedRequest, RequestKind};
@@ -42,6 +44,18 @@ struct Args {
     /// Only record TLS ClientHellos: no certificate warning, but no HTTP/2 or headers.
     #[arg(long)]
     tls_only: bool,
+    /// Capture QUIC and HTTP/3 instead (UDP on the same address); with --out,
+    /// adds a [quic] section to that profile file, which must exist.
+    #[arg(long)]
+    quic: bool,
+    /// Seconds to wait for the browser in --quic mode.
+    #[arg(long, default_value_t = 120)]
+    wait: u64,
+
+    /// Session tickets without 0-RTT permission (to see whether the browser
+    /// offers early data only when a server allows it).
+    #[arg(long = "no-0rtt")]
+    no_0rtt: bool,
     /// With --tls-only: how many connections to record. With 2 or more, the tool
     /// can tell whether the browser shuffles its extension order.
     #[arg(long, default_value_t = 3)]
@@ -49,6 +63,10 @@ struct Args {
     /// Where to write the profile. Prints it if omitted.
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Compare two profile files (OLD NEW) and exit: prints each difference
+    /// and exits with status 3 if there are any (drift check). Captures nothing.
+    #[arg(long, num_args = 2, value_names = ["OLD", "NEW"])]
+    compare: Option<Vec<PathBuf>>,
     /// Profile name, e.g. chrome-159-windows.
     #[arg(long, default_value = "captured")]
     name: String,
@@ -77,6 +95,8 @@ enum Outcome {
     CertRejected,
     /// The browser negotiated something other than HTTP/2.
     NotHttp2(String),
+    /// The page's WebSocket: the ALPN its connection offered and its request.
+    WebSocket { alpn: Vec<String>, ja4: String, request: ws::WsRequest },
     /// Plain HTTP (e.g. the URL was typed without https://); answered with a redirect.
     RedirectedHttp,
     /// Opened and never used: browsers keep spare connections ready.
@@ -133,6 +153,7 @@ fn handle(mut stream: TcpStream, port: u16, config: Option<Arc<ServerConfig>>, t
         }
     };
     let ja4 = hello.ja4().fingerprint();
+    let offered_alpn = hello.alpn();
     let _ = tx.send(Outcome::Hello(hello));
     let Some(config) = config else { return };
 
@@ -145,6 +166,19 @@ fn handle(mut stream: TcpStream, port: u16, config: Option<Arc<ServerConfig>>, t
             return;
         }
     };
+    if alpn.as_deref() == Some(b"http/1.1".as_slice()) {
+        match ws::serve(&mut tls) {
+            Ok(Some(request)) if request.path.starts_with(h2::WS_PROBE) => {
+                let _ = tx.send(Outcome::WebSocket { alpn: offered_alpn, ja4, request });
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let _ = tx.send(Outcome::Failed(format!("WebSocket: {e}")));
+                return;
+            }
+        }
+    }
     if alpn.as_deref() != Some(b"h2".as_slice()) {
         let name = alpn.map(|p| String::from_utf8_lossy(&p).into_owned());
         let _ = tx.send(Outcome::NotHttp2(name.unwrap_or_else(|| "no ALPN".into())));
@@ -208,13 +242,32 @@ fn clean_headers(headers: &[(String, String)], dropped: &mut Vec<String>) -> Vec
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if let Some(files) = &args.compare {
+        let load = |p: &PathBuf| -> Result<Profile, Box<dyn std::error::Error>> {
+            Ok(Profile::from_toml(&std::fs::read_to_string(p)?)?)
+        };
+        let (old, new) = (load(&files[0])?, load(&files[1])?);
+        let diff = old.diff(&new);
+        if diff.is_empty() {
+            println!("same fingerprint: {} and {}", files[0].display(), files[1].display());
+            return Ok(());
+        }
+        println!("{} difference(s) from {} to {}:", diff.len(), files[0].display(), files[1].display());
+        for line in diff {
+            println!("- {line}");
+        }
+        std::process::exit(3);
+    }
+    if args.quic {
+        return run_quic(&args);
+    }
     let samples = args.samples.max(1);
     let host = args.host.clone();
     HOST.set(host.clone()).ok();
     let (config, fingerprint) = if args.tls_only {
         (None, None)
     } else {
-        let (config, fingerprint) = tls::server_config(&host)?;
+        let (config, fingerprint) = tls::server_config(&host, !args.no_0rtt)?;
         (Some(config), Some(fingerprint))
     };
     let listener = TcpListener::bind(&args.listen)?;
@@ -256,6 +309,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut fetch: Option<CapturedRequest> = None;
     let mut fetch_post: Option<CapturedRequest> = None;
     let mut navigate_next: Option<CapturedRequest> = None;
+    let mut resumption: Option<ja4ke_core::Resumption> = None;
+    let mut websocket: Option<(Vec<String>, String, ws::WsRequest)> = None;
+    let mut ws_hello: Option<ClientHello> = None;
     let (mut told_about_http, mut told_about_ip, mut told_about_cert) = (false, false, false);
     // Once the essentials are in, wait this long for the two order probes.
     let mut deadline: Option<std::time::Instant> = None;
@@ -284,6 +340,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                          Open https://{host}:{port}/ instead."
                     );
                 }
+            }
+            Outcome::Hello(hello) if !hellos.is_empty() && hello.alpn() != hellos[0].alpn() => {
+                // A connection with other ALPN: the page's WebSocket (reported below).
+                eprintln!(
+                    "connection with ALPN {:?} (WebSocket?): ja4={}",
+                    hello.alpn(),
+                    hello.ja4().fingerprint()
+                );
+                ws_hello.get_or_insert(hello);
+            }
+            Outcome::WebSocket { alpn, ja4, request } => {
+                eprintln!(
+                    "captured the WebSocket handshake: {} headers, its connection offered ALPN {alpn:?}",
+                    request.headers.len()
+                );
+                websocket.get_or_insert((alpn, ja4, request));
+            }
+            Outcome::Hello(hello) if hello.extension(0x0029).is_some() => {
+                // A resumed session (pre_shared_key): reported, not used for
+                // the profile, which describes a fresh connection.
+                let fresh: Vec<u16> = hellos
+                    .first()
+                    .map(|h| grease::strip(&h.extension_ids()))
+                    .unwrap_or_default();
+                let ids = grease::strip(&hello.extension_ids());
+                let added: Vec<String> = ids
+                    .iter()
+                    .filter(|e| !fresh.contains(e))
+                    .map(|e| format!("{e:#06x}"))
+                    .collect();
+                let removed: Vec<String> = fresh
+                    .iter()
+                    .filter(|e| !ids.contains(e))
+                    .map(|e| format!("{e:#06x}"))
+                    .collect();
+                resumption.get_or_insert(ja4ke_core::Resumption {
+                    early_data: ids.contains(&0x002a),
+                    drops_session_ticket: fresh.contains(&0x0023) && !ids.contains(&0x0023),
+                    extensions: grease::normalize(&hello.extension_ids()),
+                });
+                eprintln!(
+                    "resumed session: ja4={} added=[{}] removed=[{}]\n  order: {}",
+                    hello.ja4().fingerprint(),
+                    added.join(","),
+                    removed.join(","),
+                    ids.iter().map(|e| format!("{e:04x}")).collect::<Vec<_>>().join(" ")
+                );
             }
             Outcome::Hello(hello) => {
                 eprintln!(
@@ -414,7 +517,85 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // With one fresh hello, a resumed one in another order still shows the shuffle.
+    let permute = permute
+        || resumption.as_ref().is_some_and(|r| {
+            let fresh = grease::strip(&main_hello.extension_ids());
+            let resumed: Vec<u16> =
+                grease::strip(&r.extensions).into_iter().filter(|e| fresh.contains(e)).collect();
+            let fresh: Vec<u16> = fresh.into_iter().filter(|e| resumed.contains(e)).collect();
+            let varies = fresh != resumed;
+            if varies && groups[0].1.len() < 2 {
+                eprintln!("extension order: shuffled (the resumed hello came in another order)");
+            }
+            varies
+        });
     let mut profile = Profile::from_client_hello(main_hello, meta(""), permute);
+    profile.tls.resumption = resumption.map(|mut r| {
+        if profile.tls.permute_extensions {
+            // Shuffled: the order seen once means nothing.
+            r.extensions.clear();
+        }
+        r
+    });
+    if let Some(h) = &ws_hello {
+        eprintln!("WebSocket connection hello vs the page's:");
+        for line in describe_diff(main_hello, h) {
+            eprintln!("    {line}");
+        }
+        if h.extension(0x0029).is_some() {
+            eprintln!("    (it resumed the session)");
+        }
+    }
+    if let Some((alpn, ja4, request)) = websocket {
+        let page_alpn = main_hello.alpn();
+        if ja4.split('_').nth(1) != profile.ja4().fingerprint().split('_').nth(1) {
+            eprintln!("note: the WebSocket connection's ciphers differ from the page's ({ja4})");
+        }
+        let (drop_extensions, early_data) = match &ws_hello {
+            Some(h) => {
+                let ws_ids = grease::strip(&h.extension_ids());
+                let resumed = h.extension(0x0029).is_some();
+                let ticket_dropped_by_resumption = resumed
+                    && profile.tls.resumption.as_ref().is_some_and(|r| r.drops_session_ticket);
+                let dropped = grease::strip(&main_hello.extension_ids())
+                    .into_iter()
+                    .filter(|e| !ws_ids.contains(e))
+                    .filter(|e| !(*e == 0x0023 && ticket_dropped_by_resumption))
+                    .collect();
+                (dropped, ws_ids.contains(&0x002a))
+            }
+            None => (Vec::new(), false),
+        };
+        profile.websocket = Some(ja4ke_core::WebSocketProfile {
+            alpn: if alpn == page_alpn { Vec::new() } else { alpn },
+            drop_extensions,
+            early_data,
+            headers: request
+                .headers
+                .into_iter()
+                .map(|(n, v)| {
+                    // Values that change per request are stored as placeholders.
+                    let v = match n.to_ascii_lowercase().as_str() {
+                        "host" => "{host}".to_string(),
+                        "origin" => "{origin}".to_string(),
+                        "cookie" => "{cookie}".to_string(),
+                        "sec-websocket-key" => "{key}".to_string(),
+                        // Set from the profile and session, not this capture
+                        // (a headless browser says HeadlessChrome).
+                        "user-agent" => "{user-agent}".to_string(),
+                        "accept-language" => "{accept-language}".to_string(),
+                        "sec-fetch-site" => "{sec-fetch-site}".to_string(),
+                        // The page asks for one subprotocol; left out when
+                        // none is requested.
+                        "sec-websocket-protocol" => "{protocols}".to_string(),
+                        _ => v,
+                    };
+                    (n, v)
+                })
+                .collect(),
+        });
+    }
     if let Some(nav) = &navigate {
         let mut dropped = Vec::new();
         let navigate_headers = clean_headers(&nav.headers, &mut dropped);
@@ -470,6 +651,174 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => print!("{text}"),
     }
     Ok(())
+}
+
+fn run_quic(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    use ja4ke_core::quic::{h3_setting_name, parse_transport_parameters, transport_parameter_is_int, transport_parameter_name};
+    let cap = quic::capture(&args.listen, &args.host, Duration::from_secs(args.wait))?;
+    if cap.connections.is_empty() {
+        return Err("no QUIC connection from the browser".into());
+    }
+    eprintln!("\nALPN: {:?}", cap.alpn);
+    let mut hellos = Vec::new();
+    for (n, c) in cap.connections.iter().enumerate() {
+        let hello = ClientHello::parse_handshake(&c.client_hello)?;
+        eprintln!("\nconnection {n}: version 0x{:08x}, DCID {} bytes, SCID {} bytes", c.version, c.dcid_len, c.scid_len);
+        eprintln!("  first flight datagrams: {:?}; packet types {:?}", c.first_flight_sizes, c.packet_types);
+        for (i, frames) in c.first_flight.iter().enumerate() {
+            let f: Vec<String> = frames.iter().map(|f| f.describe()).collect();
+            eprintln!("  packet {i}: {}", f.join(" "));
+        }
+        eprintln!("  JA4 {}", hello.ja4_quic().fingerprint());
+        eprintln!("  JA4_r {}", hello.ja4_quic().raw());
+        eprintln!("  extensions {}", hex_list(&hello.extension_ids()));
+        if let Some(tp) = hello.extension(0x39).and_then(parse_transport_parameters) {
+            for (id, v) in tp {
+                let shown = if transport_parameter_is_int(id) {
+                    let mut p = 0;
+                    ja4ke_core::quic::read_varint(&v, &mut p).map(|x| x.to_string()).unwrap_or_default()
+                } else {
+                    v.iter().map(|b| format!("{b:02x}")).collect()
+                };
+                eprintln!("    tp 0x{id:x} {} = {shown} ({} bytes)", transport_parameter_name(id), v.len());
+            }
+        }
+        hellos.push(hello);
+    }
+    if hellos.len() > 1 {
+        for line in describe_diff(&hellos[0], &hellos[1]) {
+            eprintln!("resumed: {line}");
+        }
+    }
+    eprintln!("\nuni streams: {:?}", cap.uni_streams);
+    for (t, payload) in &cap.control_frames {
+        let shown = match *t {
+            0x04 => "SETTINGS".to_string(),
+            0xf0700 | 0xf0701 => {
+                let mut p = 0;
+                let id = ja4ke_core::quic::read_varint(payload, &mut p).unwrap_or(0);
+                format!("PRIORITY_UPDATE stream {id}: {:?}", String::from_utf8_lossy(&payload[p.min(payload.len())..]))
+            }
+            t if ja4ke_core::quic::is_reserved_h3(t) => format!("GREASE frame, {} bytes", payload.len()),
+            _ => format!("{} bytes", payload.len()),
+        };
+        eprintln!("control frame 0x{t:x}: {shown}");
+    }
+    for (id, v) in &cap.settings {
+        eprintln!("SETTINGS 0x{id:x} {} = {v}", h3_setting_name(*id));
+    }
+    for r in &cap.requests {
+        eprintln!("\nrequest {}:", r.path);
+        for (k, v) in &r.headers {
+            eprintln!("  {k}: {v}");
+        }
+    }
+
+    let quic = quic_profile(&cap, &hellos, args.listen.starts_with('['))?;
+    let Some(out) = &args.out else {
+        let probe = Profile::from_client_hello(&hellos[0], Meta {
+            name: args.name.clone(), browser: args.browser.clone(), version: args.version.clone(),
+            platform: args.platform.clone(), user_agent: None, verified: false, notes: None,
+        }, false);
+        let text = Profile { quic: Some(quic), ..probe }.to_toml();
+        println!("{}", &text[text.find("[quic]").unwrap_or(0)..]);
+        return Ok(());
+    };
+    let mut profile = Profile::from_toml(&std::fs::read_to_string(out).map_err(|e| {
+        format!("--out {}: {e} (capture the browser without --quic first)", out.display())
+    })?)?;
+    // The client sends the same headers over HTTP/3 as over HTTP/2: check it.
+    if let (Some(h), Some(nav)) = (&profile.headers, cap.requests.iter().find(|r| r.path == "/")) {
+        let h3: Vec<&str> = nav.headers.iter().map(|(n, _)| n.as_str()).filter(|n| !n.starts_with(':')).collect();
+        let h2: Vec<&str> = h.navigate.iter().map(|(n, _)| n.as_str()).collect();
+        if h3 != h2 {
+            eprintln!("note: HTTP/3 page-load header order differs from HTTP/2:\n  h3 {h3:?}\n  h2 {h2:?}");
+        }
+    }
+    profile.quic = Some(quic);
+    std::fs::write(out, profile.to_toml())?;
+    eprintln!("\nWrote the [quic] section to {}.", out.display());
+    Ok(())
+}
+
+/// The `[quic]` section from a capture: the first connection is the fresh
+/// one, later ones show resumption and what changes between connections.
+fn quic_profile(
+    cap: &quic::QuicCapture,
+    hellos: &[ClientHello],
+    ipv6: bool,
+) -> Result<ja4ke_core::QuicProfile, Box<dyn std::error::Error>> {
+    use ja4ke_core::quic::{is_reserved, is_reserved_h3, parse_transport_parameters, read_varint, transport_parameter_is_int};
+    use ja4ke_core::profile::{Http3Profile, Resumption, TransportParameter};
+    let first = &cap.connections[0];
+    let hello = &hellos[0];
+    let core_order = |h: &ClientHello| -> Vec<u16> {
+        grease::strip(&h.extension_ids()).into_iter().filter(|&e| e != 0x0029 && e != 0x002a).collect()
+    };
+    let permute = hellos.iter().skip(1).any(|h| core_order(h) != core_order(hello));
+    let meta = Meta {
+        name: String::new(), browser: String::new(), version: String::new(),
+        platform: None, user_agent: None, verified: false, notes: None,
+    };
+    let mut tls = Profile::from_client_hello(hello, meta, permute).tls;
+    // Made per connection from [quic] transport_parameters.
+    tls.extension_data.remove("0039");
+    let resumed: Vec<&ClientHello> = hellos.iter().filter(|h| h.extension(0x0029).is_some()).collect();
+    if let Some(r) = resumed.first() {
+        tls.resumption = Some(Resumption {
+            early_data: resumed.iter().any(|h| h.extension(0x002a).is_some()),
+            drops_session_ticket: false,
+            extensions: if permute { Vec::new() } else { r.extension_ids() },
+        });
+    }
+    let params = |h: &ClientHello| -> Vec<(u64, Vec<u8>)> {
+        h.extension(0x39).and_then(parse_transport_parameters).unwrap_or_default()
+    };
+    let order = |h: &ClientHello| -> Vec<u64> {
+        params(h).into_iter().map(|(id, _)| id).filter(|&id| !is_reserved(id) && id != 0x3127).collect()
+    };
+    let permute_tp = hellos.iter().skip(1).any(|h| order(h) != order(hello));
+    let mut transport_parameters: Vec<TransportParameter> = params(hello)
+        .into_iter()
+        .filter(|(id, _)| *id != 0x3127) // google_initial_rtt: only with a cached RTT
+        .map(|(id, v)| {
+            if is_reserved(id) {
+                TransportParameter { id: 27, int: None, hex: None }
+            } else if transport_parameter_is_int(id) {
+                let mut p = 0;
+                TransportParameter { id, int: read_varint(&v, &mut p), hex: None }
+            } else {
+                TransportParameter { id, int: None, hex: Some(v.iter().map(|b| format!("{b:02x}")).collect()) }
+            }
+        })
+        .collect();
+    if permute_tp {
+        transport_parameters.sort_by_key(|p| p.id);
+    }
+    let chaos = first.first_flight.iter().any(|frames| {
+        frames.iter().filter(|f| matches!(f, ja4ke_core::quic::InitialFrame::Crypto { .. })).count() > 1
+            || frames.iter().any(|f| matches!(f, ja4ke_core::quic::InitialFrame::Ping))
+    });
+    let size = *first.first_flight_sizes.first().ok_or("no Initial datagram")?;
+    let pseudo = cap.requests.first().map(|r| {
+        r.headers.iter().filter(|(n, _)| n.starts_with(':')).map(|(n, _)| n.clone()).collect()
+    });
+    Ok(ja4ke_core::QuicProfile {
+        version: first.version,
+        dcid_len: first.dcid_len as u8,
+        scid_len: first.scid_len as u8,
+        initial_size: (size + if ipv6 { 20 } else { 0 }) as u16,
+        chaos_protection: chaos,
+        permute_transport_parameters: permute_tp,
+        transport_parameters,
+        tls,
+        http3: Http3Profile {
+            settings: cap.settings.iter().map(|&(id, v)| if is_reserved_h3(id) { (0x21, 0) } else { (id, v) }).collect(),
+            grease_frame: cap.control_frames.iter().any(|(t, _)| is_reserved_h3(*t)),
+            priority_update: cap.control_frames.iter().any(|(t, _)| *t == 0xf0700),
+            pseudo_header_order: pseudo.unwrap_or_default(),
+        },
+    })
 }
 
 fn variant_path(out: &std::path::Path, n: usize) -> PathBuf {

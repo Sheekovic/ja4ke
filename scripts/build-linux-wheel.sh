@@ -29,5 +29,5 @@ python3.11 -m pip install -q --user "maturin>=1.16,<2"
 # Build in Linux's own folder: building on a Windows drive (/mnt/...) is slow.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/ja4ke-target}"
 python3.11 -m maturin build --release --compatibility manylinux_2_28 \
-    -m bindings/python/Cargo.toml --out dist
+    --out dist
 ls -l dist/*manylinux*.whl

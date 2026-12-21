@@ -53,6 +53,7 @@ fn chrome_159_client_hello_matches_the_real_browser() {
 
         let sent = Profile::from_client_hello(&hello, profile.meta.clone(), true).tls;
         let mut want = profile.tls.clone();
+        want.resumption = None;
         // Chrome shuffles extensions, so compare them as sets; everything else exactly.
         assert_eq!(
             sorted(sent.extensions.clone()),
@@ -100,7 +101,8 @@ fn every_profile_sends_its_exact_hello() {
             &TlsConnector::new(&profile, false).unwrap_or_else(|e| panic!("{name}: {e}")),
         );
         let mut sent = Profile::from_client_hello(&hello, profile.meta.clone(), true).tls;
-        let want = profile.tls.clone();
+        let mut want = profile.tls.clone();
+        want.resumption = None; // checked by resumed_hello_matches_the_measured_one
         if want.permute_extensions {
             assert_eq!(
                 sorted(sent.extensions.clone()),
@@ -116,5 +118,153 @@ fn every_profile_sends_its_exact_hello() {
             profile.ja4().fingerprint(),
             "{name}"
         );
+    }
+}
+
+/// A TLS server issuing session tickets that allow 0-RTT, for one connection.
+fn ticket_server() -> std::net::SocketAddr {
+    ticket_server_for(1)
+}
+
+fn ticket_server_for(connections: usize) -> std::net::SocketAddr {
+    use std::io::Write;
+    use std::sync::Arc;
+    let certified = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert = certified.cert.der().clone();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+        rustls::pki_types::PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()),
+    );
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .unwrap();
+    config.max_early_data_size = 16384;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let config = Arc::new(config);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for _ in 0..connections {
+            let (sock, _) = listener.accept().unwrap();
+            let conn = rustls::ServerConnection::new(config.clone()).unwrap();
+            let mut tls = rustls::StreamOwned::new(conn, sock);
+            let _ = tls.write_all(b"hi");
+            let _ = tls.flush();
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        }
+    });
+    addr
+}
+
+/// A second connection resumes the session with the hello the real browser
+/// sends when resuming (measured with ja4ke-capture).
+#[test]
+fn resumed_hello_matches_the_measured_one() {
+    for name in ["chrome-159-windows", "firefox-162-windows"] {
+        let profile = builtin_profile(name).unwrap();
+        let connector = TlsConnector::new(&profile, false).unwrap();
+        let tcp = TcpStream::connect(ticket_server()).unwrap();
+        let mut tls = connector.connect("localhost", tcp).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut got = Vec::new();
+        let _ = tls.read_to_end(&mut got); // reading takes in the session tickets
+        assert_eq!(got, b"hi");
+
+        let hello = capture_hello_for(&connector, "localhost");
+        let ids = grease::strip(&hello.extension_ids());
+        let fresh = grease::strip(&profile.tls.extensions);
+        let r = profile.tls.resumption.clone().unwrap();
+        assert_eq!(ids.last(), Some(&0x0029), "{name}: pre_shared_key last");
+        assert_eq!(ids.contains(&0x002a), r.early_data, "{name}: early_data");
+        assert_eq!(!ids.contains(&0x0023), r.drops_session_ticket, "{name}: session_ticket");
+        if r.extensions.is_empty() {
+            let mut expect: Vec<u16> = fresh.clone();
+            expect.push(0x0029);
+            assert_eq!(sorted(ids), sorted(expect), "{name}");
+        } else {
+            assert_eq!(ids, grease::strip(&r.extensions), "{name}: resumed order");
+        }
+    }
+}
+
+fn capture_hello_for(connector: &TlsConnector, host: &str) -> ClientHello {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut chunk).unwrap();
+            assert!(n > 0, "client closed before sending a full hello");
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(hs) = extract_handshake(&buf).unwrap() {
+                return ClientHello::parse_handshake(&hs).unwrap();
+            }
+        }
+    });
+    let tcp = TcpStream::connect(addr).unwrap();
+    let _ = connector.connect(host, tcp);
+    server.join().unwrap()
+}
+
+/// With a ticket that allows 0-RTT, the Firefox profile offers early data on
+/// the second connection, sends none, and completes the handshake.
+#[tokio::test]
+async fn zero_rtt_offer_completes_the_handshake() {
+    use tokio::io::AsyncReadExt;
+    let profile = builtin_profile("firefox-162-windows").unwrap();
+    let connector = TlsConnector::new(&profile, false).unwrap();
+    let addr = ticket_server_for(2);
+    for i in 0..2 {
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut tls = connector.connect_async("localhost", tcp).await.unwrap();
+        assert_eq!(tls.ssl().session_reused(), i == 1, "connection {i}");
+        let mut got = Vec::new();
+        let _ = tls.read_to_end(&mut got).await;
+        assert_eq!(got, b"hi", "connection {i}");
+    }
+}
+
+/// Measured 2026-12-21: the page's WebSocket opens a new TLS connection that
+/// offers only http/1.1, resumes the session, and drops ALPS (Chrome) or
+/// compress_certificate (Firefox) and never offers 0-RTT.
+#[test]
+fn websocket_hello_matches_the_measured_one() {
+    for (name, dropped) in [("chrome-159-windows", 0x44cdu16), ("firefox-162-windows", 0x001b)] {
+        let profile = builtin_profile(name).unwrap();
+        let connector = TlsConnector::new(&profile, false).unwrap();
+        let ws = connector
+            .for_websocket(&profile, &ja4ke_client::TlsOptions { verify: false, ..Default::default() })
+            .unwrap();
+        // Fresh WebSocket connection.
+        let hello = capture_hello(&ws);
+        assert_eq!(hello.alpn(), vec!["http/1.1".to_string()], "{name}");
+        let ids = grease::strip(&hello.extension_ids());
+        assert!(!ids.contains(&dropped), "{name}: {dropped:#06x} dropped");
+        // After the page's connection got a ticket, the WebSocket resumes it.
+        let tcp = TcpStream::connect(ticket_server()).unwrap();
+        let mut tls = connector.connect("localhost", tcp).unwrap();
+        let mut got = Vec::new();
+        let _ = tls.read_to_end(&mut got);
+        let hello = capture_hello_for(&ws, "localhost");
+        let ids = grease::strip(&hello.extension_ids());
+        assert_eq!(ids.last(), Some(&0x0029), "{name}: resumed");
+        assert!(!ids.contains(&0x002a), "{name}: no 0-RTT on the WebSocket");
+        assert!(!ids.contains(&dropped), "{name}");
+        let mut expect = grease::strip(&profile.tls.extensions);
+        expect.retain(|e| *e != dropped);
+        if profile.tls.resumption.as_ref().is_some_and(|r| r.drops_session_ticket) {
+            expect.retain(|e| *e != 0x0023);
+        }
+        expect.push(0x0029);
+        if !profile.tls.resumption.as_ref().unwrap().extensions.is_empty() {
+            assert_eq!(ids, expect, "{name}: fixed order");
+        } else {
+            assert_eq!(sorted(ids), sorted(expect), "{name}");
+        }
     }
 }

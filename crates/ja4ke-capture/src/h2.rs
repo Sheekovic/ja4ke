@@ -17,6 +17,8 @@ pub const FETCH_PROBE: &str = "/__ja4ke_fetch";
 pub const POST_PROBE: &str = "/__ja4ke_post";
 /// Page the script navigates to last (with referer and cookie).
 pub const NEXT_PAGE: &str = "/__ja4ke_next";
+/// WebSocket the page opens, to record the browser's WebSocket handshake.
+pub const WS_PROBE: &str = "/__ja4ke_ws";
 
 const DATA: u8 = 0x0;
 const HEADERS: u8 = 0x1;
@@ -164,6 +166,8 @@ fn page(ja4: &str) -> String {
          if(location.pathname==='{NEXT_PAGE}'){{s.textContent='Done. You can close this tab.';return}}\
          await fetch('{FETCH_PROBE}');\
          document.cookie='ja4ke=1; path=/';\
+         await new Promise(r=>{{try{{const w=new WebSocket('wss://'+location.host+'{WS_PROBE}',['ja4ke']);\
+         w.onopen=()=>{{w.close();r()}};w.onerror=r;setTimeout(r,3000)}}catch(e){{r()}}}});\
          await fetch('{POST_PROBE}',{{method:'POST',headers:{{'content-type':'application/json'}},body:'{{\"ja4ke\":1}}'}});\
          location.href='{NEXT_PAGE}'}})()</script></body>"
     )
@@ -177,6 +181,15 @@ struct Server<'a, S> {
 }
 
 impl<S: Read + Write> Server<'_, S> {
+    /// Ends the connection after the POST probe, so the browser opens a new
+    /// one for the next page and shows how it resumes the TLS session.
+    fn close(&mut self, last_stream: u32) -> io::Result<()> {
+        let mut payload = last_stream.to_be_bytes().to_vec();
+        payload.extend_from_slice(&0u32.to_be_bytes()); // NO_ERROR
+        write_frame(self.io, GOAWAY, 0, 0, &payload)?;
+        self.io.flush()
+    }
+
     fn respond(&mut self, stream: u32, status: &str, content_type: &str, body: &[u8]) -> io::Result<()> {
         let length = body.len().to_string();
         let headers: Vec<(&[u8], &[u8])> = vec![
@@ -310,7 +323,12 @@ pub fn serve<S: Read + Write>(
             HEADERS => {
                 let (priority, block) = split_headers(flags, &payload)?;
                 if flags & END_HEADERS != 0 {
-                    on_request(server.request(stream, priority, &block, &conn)?);
+                    let req = server.request(stream, priority, &block, &conn)?;
+                    let last = req.kind == RequestKind::FetchPost;
+                    on_request(req);
+                    if last {
+                        return server.close(stream);
+                    }
                 } else {
                     pending = Some((stream, priority, block));
                 }
@@ -320,7 +338,12 @@ pub fn serve<S: Read + Write>(
                     pending.take().ok_or_else(|| invalid("CONTINUATION without HEADERS"))?;
                 block.extend_from_slice(&payload);
                 if flags & END_HEADERS != 0 {
-                    on_request(server.request(s, priority, &block, &conn)?);
+                    let req = server.request(s, priority, &block, &conn)?;
+                    let last = req.kind == RequestKind::FetchPost;
+                    on_request(req);
+                    if last {
+                        return server.close(s);
+                    }
                 } else {
                     pending = Some((s, priority, block));
                 }

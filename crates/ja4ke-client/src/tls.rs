@@ -4,20 +4,24 @@
 //! Anything that cannot be reproduced exactly is an [`TlsError::Unsupported`]
 //! error rather than a silently different fingerprint.
 
+use std::collections::{HashMap, VecDeque};
 use std::ffi::CStr;
 use std::io::{self, Read, Write};
 use std::os::raw::c_int;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use btls::ssl::{
     CertificateCompressionAlgorithm, CertificateCompressor, ConnectConfiguration, ExtensionType,
-    KeyShare, SslConnector, SslMethod, SslOptions, SslStream, SslVerifyMode, SslVersion,
+    KeyShare, NameType, SslConnector, SslFiletype, SslMethod, SslOptions, SslSession,
+    SslSessionCacheMode, SslStream, SslVerifyMode, SslVersion,
 };
 use btls::x509::store::X509StoreBuilder;
 use btls::x509::X509;
 use foreign_types::ForeignTypeRef;
 use ja4ke_core::clienthello::ext;
 use ja4ke_core::profile::from_hex;
-use ja4ke_core::{grease, Profile};
+use ja4ke_core::{grease, Profile, Resumption};
 
 #[derive(Debug, thiserror::Error)]
 pub enum TlsError {
@@ -66,6 +70,7 @@ const SUPPORTED_EXTENSIONS: &[u16] = &[
     ext::ALPS,
     0xca34, // trust_anchors
     0xfe0d, // encrypted_client_hello (GREASE)
+    0x0039, // quic_transport_parameters (QUIC connections only)
     0xff01, // renegotiation_info
 ];
 
@@ -174,19 +179,226 @@ struct PerConnection {
     ech_grease: bool,
     advertised_sigalgs: Vec<u16>,
     trust_anchors: Option<Vec<u8>>,
+    resumption: Resumption,
 }
+
+/// The fixed extension order to give BoringSSL: the fresh hello's, plus any
+/// extension that only appears when resuming (`early_data`), placed where the
+/// resumed hello has it. Those are only sent when resuming, so fresh hellos
+/// are unchanged. `pre_shared_key` is always last and needs no slot.
+fn extension_order(t: &ja4ke_core::profile::TlsProfile) -> Vec<u16> {
+    let mut order: Vec<u16> = grease::strip(&t.extensions);
+    let resumed: Vec<u16> = t
+        .resumption
+        .as_ref()
+        .map(|r| grease::strip(&r.extensions))
+        .unwrap_or_default();
+    for (i, id) in resumed.iter().enumerate() {
+        if *id == 0x0029 || order.contains(id) {
+            continue;
+        }
+        let at = resumed[..i]
+            .iter()
+            .rev()
+            .find_map(|prev| order.iter().position(|o| o == prev))
+            .map_or(0, |p| p + 1);
+        order.insert(at, *id);
+    }
+    order
+}
+
+/// Mozilla's root certificates, parsed once per process (about 6 ms) and
+/// shared, read-only, by every session.
+fn mozilla_roots() -> Result<btls::x509::store::X509Store, TlsError> {
+    static ROOTS: std::sync::OnceLock<btls::x509::store::X509Store> = std::sync::OnceLock::new();
+    if let Some(store) = ROOTS.get() {
+        return Ok(store.clone());
+    }
+    let mut store = X509StoreBuilder::new()?;
+    for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+        if let Ok(cert) = X509::from_der(der.as_ref()) {
+            store.add_cert(&cert)?;
+        }
+    }
+    Ok(ROOTS.get_or_init(|| store.build()).clone())
+}
+
+/// Most intermediate certificates kept by [`learn_intermediates`].
+const MAX_INTERMEDIATES: usize = 1000;
+
+/// Intermediate CA certificates seen in verified chains, by DER.
+fn intermediates() -> &'static Mutex<Vec<(Vec<u8>, X509)>> {
+    static LEARNED: std::sync::OnceLock<Mutex<Vec<(Vec<u8>, X509)>>> = std::sync::OnceLock::new();
+    LEARNED.get_or_init(Mutex::default)
+}
+
+/// Keeps the intermediate CA certificates of a verified chain, so later
+/// chains that leave them out still verify. Chrome does the same, and needs
+/// it: with TLS Trust Anchor IDs (0xca34) some servers (Google over QUIC)
+/// send only the leaf certificate. They only help build a chain (see
+/// [`verify_with_intermediates`]); it must still end at a Mozilla root.
+pub(crate) fn learn_intermediates(ssl: &btls::ssl::SslRef) {
+    if ssl.verify_result().is_err() {
+        return;
+    }
+    let Some(chain) = ssl.peer_cert_chain() else { return };
+    let mut learned = intermediates().lock().unwrap_or_else(|e| e.into_inner());
+    for cert in chain.iter().skip(1) {
+        if learned.len() >= MAX_INTERMEDIATES {
+            return;
+        }
+        if cert.subject_name().to_der().ok() == cert.issuer_name().to_der().ok() {
+            continue; // a root
+        }
+        let Ok(der) = cert.to_der() else { continue };
+        if !learned.iter().any(|(d, _)| *d == der) {
+            learned.push((der, cert.to_owned()));
+        }
+    }
+}
+
+/// Certificate verification with the learned intermediates added to the
+/// server's own (untrusted) chain. Everything else is BoringSSL's usual
+/// verification, hostname included.
+unsafe extern "C" fn verify_with_intermediates(
+    ctx: *mut btls_sys::X509_STORE_CTX,
+    _arg: *mut std::os::raw::c_void,
+) -> std::os::raw::c_int {
+    let extra: Vec<X509> = intermediates()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(_, c)| c.clone())
+        .collect();
+    // SAFETY: BoringSSL passes a live, initialised X509_STORE_CTX. The new
+    // stack borrows the certificates (the server's chain lives in the SSL,
+    // `extra` in this frame) and is freed, without them, after the call.
+    unsafe {
+        if extra.is_empty() {
+            return btls_sys::X509_verify_cert(ctx);
+        }
+        let peer = btls_sys::X509_STORE_CTX_get0_untrusted(ctx);
+        let stack = btls_sys::OPENSSL_sk_new_null();
+        if stack.is_null() {
+            return btls_sys::X509_verify_cert(ctx);
+        }
+        if !peer.is_null() {
+            for i in 0..btls_sys::OPENSSL_sk_num(peer.cast()) {
+                btls_sys::OPENSSL_sk_push(stack, btls_sys::OPENSSL_sk_value(peer.cast(), i));
+            }
+        }
+        for c in &extra {
+            btls_sys::OPENSSL_sk_push(stack, c.as_ptr().cast());
+        }
+        btls_sys::X509_STORE_CTX_set_chain(ctx, stack.cast());
+        let ok = btls_sys::X509_verify_cert(ctx);
+        btls_sys::X509_STORE_CTX_set_chain(ctx, peer);
+        btls_sys::OPENSSL_sk_free(stack);
+        ok
+    }
+}
+
+/// The profile as the browser uses it for a WebSocket connection. Without a
+/// measured `[websocket]` section: Chrome's behaviour (HTTP/1.1 only, so no
+/// ALPS).
+pub fn websocket_profile(profile: &Profile) -> Profile {
+    let mut p = profile.clone();
+    let ws = p.websocket.clone().unwrap_or_default();
+    let mut drop = ws.drop_extensions.clone();
+    if p.websocket.is_none() {
+        drop.extend([ext::ALPS, ext::ALPS_OLD]);
+    }
+    p.tls.alpn = if ws.alpn.is_empty() {
+        vec!["http/1.1".into()]
+    } else {
+        ws.alpn.clone()
+    };
+    if !p.tls.alpn.iter().any(|a| a == "h2") {
+        // ALPS only goes with h2.
+        drop.extend([ext::ALPS, ext::ALPS_OLD]);
+    }
+    p.tls.extensions.retain(|e| !drop.contains(e));
+    if drop.contains(&0x001b) {
+        p.tls.cert_compression_algorithms.clear();
+    }
+    if drop.contains(&ext::ALPS) || drop.contains(&ext::ALPS_OLD) {
+        p.tls.alps_protocols.clear();
+    }
+    if let Some(r) = p.tls.resumption.as_mut() {
+        r.early_data = ws.early_data;
+        r.extensions.retain(|e| !drop.contains(e) && (ws.early_data || *e != 0x002a));
+    }
+    p
+}
+
+/// A client certificate (PEM chain) and its private key (PEM).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientCert {
+    pub cert_chain: PathBuf,
+    pub private_key: PathBuf,
+}
+
+/// Connection settings that are not part of the fingerprint.
+#[derive(Debug, Clone)]
+pub struct TlsOptions {
+    /// Check server certificates against Mozilla's root store.
+    pub verify: bool,
+    /// Resume earlier sessions with tickets, as browsers do on later connections.
+    pub resume_sessions: bool,
+    pub client_cert: Option<ClientCert>,
+}
+
+impl Default for TlsOptions {
+    fn default() -> Self {
+        Self {
+            verify: true,
+            resume_sessions: true,
+            client_cert: None,
+        }
+    }
+}
+
+/// Session tickets per server name. Browsers use a TLS 1.3 ticket once.
+type SessionCache = Arc<Mutex<HashMap<String, VecDeque<SslSession>>>>;
 
 /// Opens TLS connections that look like the profile's browser.
 pub struct TlsConnector {
     connector: SslConnector,
     per_connection: PerConnection,
     verify: bool,
+    sessions: Option<SessionCache>,
 }
 
 impl TlsConnector {
     /// `verify` checks server certificates against Mozilla's root store; turn it
     /// off only for local testing.
     pub fn new(profile: &Profile, verify: bool) -> Result<Self, TlsError> {
+        Self::with_options(
+            profile,
+            &TlsOptions {
+                verify,
+                ..TlsOptions::default()
+            },
+        )
+    }
+
+    pub fn with_options(profile: &Profile, options: &TlsOptions) -> Result<Self, TlsError> {
+        Self::build(profile, options, None)
+    }
+
+    /// The connector for the profile's WebSocket connections: the changes the
+    /// browser makes for them (ALPN, dropped extensions, no 0-RTT), sharing
+    /// this connector's saved sessions as the browser does.
+    pub fn for_websocket(&self, profile: &Profile, options: &TlsOptions) -> Result<Self, TlsError> {
+        Self::build(&websocket_profile(profile), options, self.sessions.clone())
+    }
+
+    fn build(
+        profile: &Profile,
+        options: &TlsOptions,
+        shared_sessions: Option<SessionCache>,
+    ) -> Result<Self, TlsError> {
+        let verify = options.verify;
         let t = &profile.tls;
         let unsupported = |what: String| Err(TlsError::Unsupported(what));
 
@@ -286,11 +498,9 @@ impl TlsConnector {
         if t.permute_extensions {
             b.set_permute_extensions(true);
         } else {
-            let order: Vec<ExtensionType> = t
-                .extensions
-                .iter()
-                .filter(|e| !grease::is_grease(**e))
-                .map(|&e| ExtensionType::from(e))
+            let order: Vec<ExtensionType> = extension_order(t)
+                .into_iter()
+                .map(ExtensionType::from)
                 .collect();
             b.set_extension_permutation(&order)?;
         }
@@ -335,17 +545,45 @@ impl TlsConnector {
         }
 
         if verify {
-            let mut store = X509StoreBuilder::new()?;
-            for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-                if let Ok(cert) = X509::from_der(der.as_ref()) {
-                    store.add_cert(&cert)?;
-                }
-            }
-            b.set_verify_cert_store(store.build())?;
+            b.set_verify_cert_store(mozilla_roots()?)?;
             b.set_verify(SslVerifyMode::PEER);
+            // SAFETY: valid SSL_CTX; the callback is a plain function.
+            unsafe {
+                btls_sys::SSL_CTX_set_cert_verify_callback(
+                    b.as_ptr(),
+                    Some(verify_with_intermediates),
+                    std::ptr::null_mut(),
+                )
+            };
         } else {
             b.set_verify(SslVerifyMode::NONE);
         }
+
+        if let Some(cert) = &options.client_cert {
+            b.set_certificate_chain_file(&cert.cert_chain)?;
+            b.set_private_key_file(&cert.private_key, SslFiletype::PEM)?;
+            b.check_private_key()?;
+        }
+
+        // Session resumption needs the browser to offer it at all: a PSK
+        // mode (TLS 1.3) or the session_ticket extension (TLS 1.2).
+        let sessions = (options.resume_sessions && (has(0x002d) || has(0x0023))).then(|| {
+            let cache: SessionCache = shared_sessions.unwrap_or_default();
+            let store = cache.clone();
+            b.set_session_cache_mode(SslSessionCacheMode::CLIENT);
+            b.set_new_session_callback(move |ssl, session| {
+                let Some(host) = ssl.servername(NameType::HOST_NAME) else {
+                    return;
+                };
+                let mut map = store.lock().unwrap_or_else(|e| e.into_inner());
+                let tickets = map.entry(host.to_ascii_lowercase()).or_default();
+                tickets.push_back(session);
+                while tickets.len() > 4 {
+                    tickets.pop_front();
+                }
+            });
+            cache
+        });
 
         let alps = [ext::ALPS, ext::ALPS_OLD]
             .into_iter()
@@ -373,12 +611,50 @@ impl TlsConnector {
                 ech_grease: has(0xfe0d),
                 advertised_sigalgs: t.signature_algorithms.clone(),
                 trust_anchors,
+                resumption: t.resumption.clone().unwrap_or_default(),
             },
             verify,
+            sessions,
         })
     }
 
-    /// A configured connection for `host` (used for SNI and certificate checks).
+    /// Forgets saved TLS sessions, so the next connections start fresh.
+    pub fn clear_sessions(&self) {
+        if let Some(cache) = &self.sessions {
+            cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+    }
+
+    /// A configured connection for `host`, resuming a saved session for it if
+    /// there is one.
+    pub fn configure_for(&self, host: &str) -> Result<ConnectConfiguration, TlsError> {
+        let mut conf = self.configure()?;
+        let saved = self.sessions.as_ref().and_then(|cache| {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&host.to_ascii_lowercase())
+                .and_then(VecDeque::pop_front)
+        });
+        if let Some(session) = saved {
+            // SAFETY: the session comes from a connection of this same context.
+            unsafe { conf.set_session(&session)? };
+            let r = &self.per_connection.resumption;
+            let ssl = conf.as_ptr();
+            // SAFETY: `ssl` is the live SSL owned by `conf`.
+            unsafe {
+                if r.drops_session_ticket {
+                    btls_sys::SSL_set_options(ssl, btls_sys::SSL_OP_NO_TICKET as u32);
+                }
+                if r.early_data {
+                    btls_sys::SSL_set_early_data_enabled(ssl, 1);
+                }
+            }
+        }
+        Ok(conf)
+    }
+
+    /// A configured connection, without session resumption.
     pub fn configure(&self) -> Result<ConnectConfiguration, TlsError> {
         let mut conf = self.connector.configure()?.verify_hostname(self.verify);
         let p = &self.per_connection;
@@ -425,7 +701,7 @@ impl TlsConnector {
         host: &str,
         stream: S,
     ) -> Result<SslStream<S>, TlsError> {
-        self.configure()?
+        self.configure_for(host)?
             .connect(host, stream)
             .map_err(|e| TlsError::Handshake(e.to_string()))
     }
@@ -439,12 +715,34 @@ impl TlsConnector {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        let ssl = self.configure()?.into_ssl(host)?;
+        let ssl = self.configure_for(host)?.into_ssl(host)?;
         let mut tls = tokio_btls::SslStream::new(ssl, stream)?;
+        let handshake_error = |e: btls::ssl::Error| TlsError::Handshake(e.to_string());
         std::pin::Pin::new(&mut tls)
             .connect()
             .await
-            .map_err(|e| TlsError::Handshake(e.to_string()))?;
+            .map_err(handshake_error)?;
+        if self.verify {
+            learn_intermediates(tls.ssl());
+        }
+        // With 0-RTT offered, the handshake returns right after the
+        // ClientHello. ja4ke sends no early data (a replayed request could
+        // act twice), so it finishes the handshake before any request.
+        // SAFETY: the SSL belongs to `tls` and outlives these calls.
+        if unsafe { btls_sys::SSL_in_early_data(tls.ssl().as_ptr()) } == 1 {
+            match std::pin::Pin::new(&mut tls).do_handshake().await {
+                Ok(()) => {}
+                Err(e) if e.code().as_raw() == btls_sys::SSL_ERROR_EARLY_DATA_REJECTED as i32 => {
+                    // Nothing was sent early, so carry on as a normal handshake.
+                    unsafe { btls_sys::SSL_reset_early_data_reject(tls.ssl().as_ptr()) };
+                    std::pin::Pin::new(&mut tls)
+                        .do_handshake()
+                        .await
+                        .map_err(handshake_error)?;
+                }
+                Err(e) => return Err(handshake_error(e)),
+            }
+        }
         Ok(tls)
     }
 }

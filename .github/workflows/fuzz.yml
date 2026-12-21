@@ -1,0 +1,35 @@
+# Every week: two minutes of libFuzzer per target (fuzz/), on what ja4ke
+# reads from the network: HTTP/1.1 responses, WebSocket frames, compressed
+# bodies, ClientHellos (ja4ke-capture), and profile files. A crash fails the
+# run and its input is kept as an artifact.
+name: fuzz
+
+on:
+  schedule:
+    - cron: "23 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [h1_response, websocket_frames, decode, client_hello, profile_toml]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Nightly Rust, cargo-fuzz and BoringSSL build tools
+        run: |
+          sudo apt-get install -y -q cmake clang libclang-dev
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+      - name: Fuzz ${{ matrix.target }}
+        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=120 -rss_limit_mb=2048
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: crash-${{ matrix.target }}
+          path: fuzz/artifacts

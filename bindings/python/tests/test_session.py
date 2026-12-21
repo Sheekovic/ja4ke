@@ -265,3 +265,17 @@ def test_fingerprint_seen_by_tls_peet_ws():
     assert d["http_version"] == "h2"
     assert d["tls"]["ja4"] == s.profile.ja4()
     assert d["http2"]["akamai_fingerprint"] == s.profile.akamai_h2()
+
+
+@network
+@pytest.mark.parametrize("name", [n for n in ja4ke.builtin_profiles() if n != "chrome-baseline"])
+def test_every_profile_seen_by_tls_peet_ws(name):
+    """What a public fingerprinting server sees: the profile's JA4, Akamai
+    HTTP/2 fingerprint and user agent."""
+    s = ja4ke.Session(name)
+    d = s.get("https://tls.peet.ws/api/all").json()
+    assert d["tls"]["ja4"] == s.profile.ja4(), name
+    assert d["http2"]["akamai_fingerprint"] == s.profile.akamai_h2(), name
+    frame = next(f for f in d["http2"]["sent_frames"] if f["frame_type"] == "HEADERS")
+    sent = dict(h.split(": ", 1) for h in frame["headers"] if not h.startswith(":"))
+    assert sent["user-agent"] == s.profile.user_agent, name

@@ -1,7 +1,7 @@
 //! HTTP/2 connections whose SETTINGS, WINDOW_UPDATE, PRIORITY frames,
 //! pseudo-header order and HEADERS priority follow the profile.
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use http2::client::{Builder, SendRequest};
 use http2::frame::{
     ExperimentalSettings, Priorities, Priority, PseudoId, PseudoOrder, Setting, SettingId,
@@ -10,6 +10,7 @@ use http2::frame::{
 use ja4ke_core::Http2Profile;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::body::ChunkSender;
 use crate::error::{ClientError, Result};
 
 /// HTTP/2's default connection window, which WINDOW_UPDATE increments add to.
@@ -105,12 +106,15 @@ where
     Ok(sender)
 }
 
-/// Sends one request and reads the whole response body.
+/// Sends one request; the response body is forwarded to `tx` by a background
+/// task. Dropping the receiver cancels the stream (RST_STREAM), as a browser
+/// does when a download is aborted.
 pub async fn send(
     sender: &SendRequest<Bytes>,
     request: http::Request<()>,
     body: Option<Bytes>,
-) -> Result<(http::response::Parts, Bytes)> {
+    tx: ChunkSender,
+) -> Result<http::response::Parts> {
     let mut sender = sender.clone().ready().await?;
     let end_of_stream = body.as_ref().is_none_or(|b| b.is_empty());
     let (response, mut stream) = sender.send_request(request, end_of_stream)?;
@@ -118,11 +122,21 @@ pub async fn send(
         stream.send_data(body, true)?;
     }
     let (parts, mut recv) = response.await?.into_parts();
-    let mut buf = BytesMut::new();
-    while let Some(chunk) = recv.data().await {
-        let chunk = chunk?;
-        let _ = recv.flow_control().release_capacity(chunk.len());
-        buf.extend_from_slice(&chunk);
-    }
-    Ok((parts, buf.freeze()))
+    tokio::spawn(async move {
+        while let Some(chunk) = recv.data().await {
+            match chunk {
+                Ok(chunk) => {
+                    let _ = recv.flow_control().release_capacity(chunk.len());
+                    if tx.send(Ok(chunk)).await.is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.into())).await;
+                    return;
+                }
+            }
+        }
+    });
+    Ok(parts)
 }

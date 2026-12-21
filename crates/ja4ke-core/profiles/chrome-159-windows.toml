@@ -41,6 +41,12 @@ ec_point_formats = [0x00]
 psk_key_exchange_modes = [0x01]
 cert_compression_algorithms = [0x0002]
 
+# Measured 2026-12-21 (Chrome 159.0.8154.112): a resumed connection only adds
+# pre_shared_key (last), and offers no 0-RTT even when the ticket allows it.
+[tls.resumption]
+early_data = false
+drops_session_ticket = false
+
 [tls.extension_data]
 "ca34" = "00b80582df1302010582df1302060582df13020d0582df13020e0582df13020f0582df1302120582df1302130582df13021408839a648c9b2d010708839a648c9b2d010808839a648c9b2d010908839a648c9b2d010a08839a648c9b2d010b08839a648c9b2d010c08839a648c9b2d010d08839a648c9b2d011208839a648c9b2d011304d679090104d679090404d679090504d679090604d679090704d679090804d679090a04d679090b04d679090c04d679090d04d679090f"
 
@@ -94,3 +100,93 @@ fetch_order = [
     "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "referer",
     "accept-encoding", "accept-language", "cookie", "priority",
 ]
+
+
+# Measured Chrome 159.0.8154.112 on 2026-12-21: the WebSocket opens its own TLS connection
+# (resuming the session) and sends this upgrade request.
+[websocket]
+alpn = ["http/1.1"]
+drop_extensions = [0x44cd]
+early_data = false
+headers = [
+    ["Host", "{host}"],
+    ["Connection", "Upgrade"],
+    ["Pragma", "no-cache"],
+    ["Cache-Control", "no-cache"],
+    ["User-Agent", "{user-agent}"],
+    ["Upgrade", "websocket"],
+    ["Origin", "{origin}"],
+    ["Sec-WebSocket-Version", "13"],
+    ["Accept-Encoding", "gzip, deflate, br, zstd"],
+    ["Accept-Language", "{accept-language}"],
+    ["Cookie", "{cookie}"],
+    ["Sec-WebSocket-Key", "{key}"],
+    ["Sec-WebSocket-Extensions", "permessage-deflate; client_max_window_bits"],
+    ["Sec-WebSocket-Protocol", "{protocols}"],
+]
+
+# QUIC and HTTP/3, measured on 2026-12-21 from Chrome 159.0.8154.113 forced onto
+# HTTP/3 (ja4ke-capture --quic). Inside QUIC the ClientHello offers only the
+# TLS 1.3 suites, no GREASE, and the transport parameters below; both lists are
+# shuffled per connection. GREASE (id 0x1b) stands for a random reserved
+# parameter, version_information (0x11) carries a random GREASE version, and
+# initial_size is the IPv4 datagram (1230 over IPv6). Chrome also sends
+# google_initial_rtt (0x3127) when it knows the RTT and 0-RTT when resuming;
+# ja4ke does neither yet.
+[quic]
+version = 1
+dcid_len = 8
+scid_len = 0
+initial_size = 1250
+chaos_protection = true
+permute_transport_parameters = true
+transport_parameters = [
+    { id = 0x0001, int = 30000 }, # max_idle_timeout
+    { id = 0x0003, int = 1472 }, # max_udp_payload_size
+    { id = 0x0004, int = 15728640 }, # initial_max_data
+    { id = 0x0005, int = 6291456 }, # initial_max_stream_data_bidi_local
+    { id = 0x0006, int = 6291456 }, # initial_max_stream_data_bidi_remote
+    { id = 0x0007, int = 6291456 }, # initial_max_stream_data_uni
+    { id = 0x0008, int = 100 }, # initial_max_streams_bidi
+    { id = 0x0009, int = 103 }, # initial_max_streams_uni
+    { id = 0x000f, hex = "" }, # initial_source_connection_id
+    { id = 0x0011, hex = "0000000100000001fa4aea0a" }, # version_information
+    { id = 0x001b }, # GREASE
+    { id = 0x0020, int = 65536 }, # max_datagram_frame_size
+    { id = 0x3128, hex = "4f524947" }, # google_connection_options
+]
+
+[quic.tls]
+cipher_suites = [0x1301, 0x1302, 0x1303]
+extensions = [
+    0x0000, 0x002b, 0x0033, 0x001b, 0x000d, 0xfe0d, 0x0010, 0x44cd,
+    0x002d, 0xca34, 0x000a, 0x0039,
+]
+permute_extensions = true
+supported_groups = [0x11ec, 0x001d, 0x0017, 0x0018]
+key_share_groups = [0x11ec, 0x001d]
+signature_algorithms = [
+    0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
+    0x0201,
+]
+supported_versions = [0x0304]
+alpn = ["h3"]
+alps_protocols = ["h3"]
+ec_point_formats = []
+psk_key_exchange_modes = [0x01]
+cert_compression_algorithms = [0x0002]
+delegated_credentials = []
+
+[quic.tls.resumption]
+early_data = true
+drops_session_ticket = false
+extensions = []
+
+[quic.tls.extension_data]
+"ca34" = "00b80582df1302010582df1302060582df13020d0582df13020e0582df13020f0582df1302120582df1302130582df13021408839a648c9b2d010708839a648c9b2d010808839a648c9b2d010908839a648c9b2d010a08839a648c9b2d010b08839a648c9b2d010c08839a648c9b2d010d08839a648c9b2d011208839a648c9b2d011304d679090104d679090404d679090504d679090604d679090704d679090804d679090a04d679090b04d679090c04d679090d04d679090f"
+
+[quic.http3]
+settings = [[0x1, 65536], [0x6, 262144], [0x7, 100], [0x33, 1], [0x21, 0]]
+grease_frame = true
+priority_update = true
+pseudo_header_order = [":method", ":authority", ":scheme", ":path"]

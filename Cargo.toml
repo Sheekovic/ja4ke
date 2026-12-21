@@ -4,7 +4,7 @@ members = ["crates/ja4ke-core", "crates/ja4ke-capture", "crates/ja4ke-client", "
 # The Python extension is built with maturin, so plain `cargo build` / `cargo test`
 # only touches the pure-Rust crates.
 default-members = ["crates/ja4ke-core", "crates/ja4ke-capture"]
-exclude = ["vendor"]
+exclude = ["vendor", "fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,3 +29,5 @@ hpack = "0.3"
 # the ClientHello advertise ML-DSA and GREASE signature algorithms like Chrome 159.
 [patch.crates-io]
 btls-sys = { path = "vendor/btls-sys" }
+# Chrome's QUIC "chaos protection" (vendor/quinn-proto/patches/ja4ke.patch).
+quinn-proto = { path = "vendor/quinn-proto" }

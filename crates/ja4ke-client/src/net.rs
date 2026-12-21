@@ -63,9 +63,9 @@ impl Proxy {
 /// Opens a TCP connection to `host:port`, through `proxy` if given.
 pub async fn connect(proxy: Option<&Proxy>, host: &str, port: u16) -> Result<TcpStream> {
     let stream = match proxy {
-        None => TcpStream::connect((host, port)).await?,
+        None => happy_eyeballs(host, port).await?,
         Some(p) => {
-            let mut s = TcpStream::connect((p.host.as_str(), p.port))
+            let mut s = happy_eyeballs(&p.host, p.port)
                 .await
                 .map_err(|e| {
                     ClientError::Proxy(format!("cannot reach proxy {}:{}: {e}", p.host, p.port))
@@ -79,6 +79,70 @@ pub async fn connect(proxy: Option<&Proxy>, host: &str, port: u16) -> Result<Tcp
     };
     stream.set_nodelay(true)?;
     Ok(stream)
+}
+
+/// How long one address gets before the next one is tried alongside it
+/// (RFC 8305 "Connection Attempt Delay"; Chrome and Firefox use 250-300 ms).
+const ATTEMPT_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Happy Eyeballs (RFC 8305), as browsers connect: the resolved addresses,
+/// IPv6 and IPv4 interleaved, are tried one after another, a new attempt
+/// starting every 250 ms (or as soon as one fails) while earlier ones keep
+/// going; the first to connect wins. Without it a host whose first address
+/// does not answer (`localhost` as ::1 when the server is on 127.0.0.1, a
+/// broken IPv6 route) costs seconds per connection.
+async fn happy_eyeballs(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    use std::net::SocketAddr;
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    let (v6, v4): (Vec<SocketAddr>, Vec<SocketAddr>) = resolved.into_iter().partition(|a| a.is_ipv6());
+    // IPv6 first, then alternating families (RFC 8305 section 4).
+    let mut addrs = Vec::with_capacity(v6.len() + v4.len());
+    let (mut first, mut second) = (v6.into_iter(), v4.into_iter());
+    loop {
+        match (first.next(), second.next()) {
+            (None, None) => break,
+            (a, b) => addrs.extend(a.into_iter().chain(b)),
+        }
+    }
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("no address for {host}")));
+    }
+    if addrs.len() == 1 {
+        return TcpStream::connect(addrs[0]).await;
+    }
+    let mut pending = tokio::task::JoinSet::new();
+    let mut next = addrs.into_iter();
+    let mut last_err = None;
+    if let Some(a) = next.next() {
+        pending.spawn(TcpStream::connect(a));
+    }
+    loop {
+        let more = next.len() > 0;
+        tokio::select! {
+            done = pending.join_next(), if !pending.is_empty() => match done {
+                Some(Ok(Ok(stream))) => return Ok(stream), // dropping the set aborts the rest
+                Some(Ok(Err(e))) => {
+                    last_err = Some(e);
+                    if let Some(a) = next.next() {
+                        pending.spawn(TcpStream::connect(a));
+                    } else if pending.is_empty() {
+                        break;
+                    }
+                }
+                Some(Err(e)) => last_err = Some(std::io::Error::other(e)),
+                None => break,
+            },
+            _ = tokio::time::sleep(ATTEMPT_DELAY), if more => {
+                if let Some(a) = next.next() {
+                    pending.spawn(TcpStream::connect(a));
+                }
+            }
+        }
+        if pending.is_empty() && next.len() == 0 {
+            break;
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("could not connect")))
 }
 
 async fn http_connect(s: &mut TcpStream, p: &Proxy, host: &str, port: u16) -> Result<()> {

@@ -13,6 +13,6 @@ crate-type = ["cdylib"]
 [dependencies]
 ja4ke-core.workspace = true
 pyo3.workspace = true
-ja4ke-client = { path = "../../crates/ja4ke-client" }
+ja4ke-client = { path = "../../crates/ja4ke-client", features = ["js"] }
 pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }

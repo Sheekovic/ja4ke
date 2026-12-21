@@ -34,6 +34,117 @@ pub struct Profile {
     pub http2: Option<Http2Profile>,
     #[serde(default)]
     pub headers: Option<HeaderProfile>,
+    #[serde(default)]
+    pub websocket: Option<WebSocketProfile>,
+    #[serde(default)]
+    pub quic: Option<QuicProfile>,
+}
+
+/// How the browser speaks QUIC and HTTP/3 (measured with `ja4ke-capture --quic`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuicProfile {
+    /// QUIC version of the first Initial (1: RFC 9000).
+    #[serde(default = "quic_v1")]
+    pub version: u32,
+    /// Length of the client's first Destination Connection ID (Chrome: 8).
+    pub dcid_len: u8,
+    /// Length of the client's Source Connection ID (Chrome: 0).
+    #[serde(default)]
+    pub scid_len: u8,
+    /// UDP payload size of the Initial datagrams over IPv4; over IPv6 it is
+    /// 20 bytes less, the size of the larger IP header (Chrome: 1250, 1230).
+    pub initial_size: u16,
+    /// The ClientHello is cut into CRYPTO frames of random size, in random
+    /// order, with PING and PADDING between them (Chrome).
+    #[serde(default)]
+    pub chaos_protection: bool,
+    /// The transport parameters come in a new random order every connection.
+    #[serde(default)]
+    pub permute_transport_parameters: bool,
+    /// The transport parameters, in order when not permuted.
+    pub transport_parameters: Vec<TransportParameter>,
+    /// The ClientHello sent inside QUIC; it differs from the TCP one.
+    pub tls: TlsProfile,
+    #[serde(default)]
+    pub http3: Http3Profile,
+}
+
+fn quic_v1() -> u32 {
+    1
+}
+
+/// One QUIC transport parameter. GREASE (any id 31 * N + 27) gets a random
+/// id, length and value on each connection; `initial_source_connection_id`
+/// (0x0f) and `version_information` (0x11) are made per connection too.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransportParameter {
+    pub id: u64,
+    /// An integer value (encoded as a varint).
+    #[serde(default)]
+    pub int: Option<u64>,
+    /// Raw bytes as hex, for anything else.
+    #[serde(default)]
+    pub hex: Option<String>,
+}
+
+impl TransportParameter {
+    pub fn describe(&self) -> String {
+        let name = crate::quic::transport_parameter_name(self.id);
+        if crate::quic::is_reserved(self.id) {
+            return "GREASE".into();
+        }
+        match (self.int, &self.hex) {
+            (Some(v), _) => format!("{name}={v}"),
+            _ if matches!(self.id, 0x0f | 0x11) => name.to_string(),
+            (None, Some(h)) => format!("{name}=0x{h}"),
+            (None, None) => name.to_string(),
+        }
+    }
+}
+
+/// The browser's HTTP/3 layer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Http3Profile {
+    /// SETTINGS in order; a reserved id (0x1f * N + 0x21) stands for a
+    /// random GREASE setting.
+    #[serde(default)]
+    pub settings: Vec<(u64, u64)>,
+    /// A GREASE frame on the control stream after SETTINGS (Chrome).
+    #[serde(default)]
+    pub grease_frame: bool,
+    /// A PRIORITY_UPDATE frame on the control stream for every request,
+    /// carrying its `priority` header (Chrome).
+    #[serde(default)]
+    pub priority_update: bool,
+    #[serde(default)]
+    pub pseudo_header_order: Vec<String>,
+}
+
+/// How the browser opens a WebSocket (measured with `ja4ke-capture`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSocketProfile {
+    /// ALPN offered on the WebSocket's own TLS connection (Chrome: only
+    /// `http/1.1`). Empty: the page's ALPN.
+    #[serde(default)]
+    pub alpn: Vec<String>,
+    /// Extensions the page's hello has and the WebSocket connection's lacks
+    /// (Chrome: ALPS; Firefox: compress_certificate). Resumption changes are
+    /// in `[tls.resumption]` and not repeated here.
+    #[serde(default)]
+    pub drop_extensions: Vec<u16>,
+    /// Whether the connection offers 0-RTT when resuming (Firefox: no).
+    #[serde(default)]
+    pub early_data: bool,
+    /// The upgrade request's headers in order, names in the browser's case.
+    /// Values in braces are filled per request: `{host}`, `{origin}`,
+    /// `{cookie}` (left out when there are none), `{key}`, `{user-agent}`,
+    /// `{accept-language}`, `{sec-fetch-site}`, `{protocols}` (left out when
+    /// no subprotocol is asked for).
+    pub headers: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -84,10 +195,30 @@ pub struct TlsProfile {
     pub delegated_credentials: Vec<u16>,
     #[serde(default)]
     pub record_size_limit: Option<u16>,
+    /// How the browser's hello changes when it resumes a session, as measured
+    /// by `ja4ke-capture`. `None`: not measured; resumption then only adds
+    /// pre_shared_key, as Chrome does.
+    #[serde(default)]
+    pub resumption: Option<Resumption>,
     /// Payloads of extensions that have no field above (e.g. 0xca34 in Chrome 159),
     /// as hex keyed by extension id (`"ca34"`), so they can be sent byte for byte.
     #[serde(default)]
     pub extension_data: BTreeMap<String, String>,
+}
+
+/// Differences of a resumed-session ClientHello from a fresh one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Resumption {
+    /// Offers 0-RTT (`early_data`) when the server's ticket allows it (Firefox).
+    #[serde(default)]
+    pub early_data: bool,
+    /// Leaves out `session_ticket` when resuming (Firefox).
+    #[serde(default)]
+    pub drops_session_ticket: bool,
+    /// Extension order of the resumed hello (GREASE as 0x0a0a), when it is
+    /// fixed. Used to put `early_data` where the browser puts it.
+    #[serde(default)]
+    pub extensions: Vec<u16>,
 }
 
 /// Extensions whose contents come from the fields above or are generated per
@@ -174,8 +305,10 @@ pub struct HeaderProfile {
 }
 
 const BUILTIN: &[(&str, &str)] = &[
+    ("brave-159-windows", include_str!("../profiles/brave-159-windows.toml")),
     ("chrome-159-windows", include_str!("../profiles/chrome-159-windows.toml")),
     ("chrome-baseline", include_str!("../profiles/chrome-baseline.toml")),
+    ("edge-159-windows", include_str!("../profiles/edge-159-windows.toml")),
     ("firefox-162-windows", include_str!("../profiles/firefox-162-windows.toml")),
     ("safari-26-macos", include_str!("../profiles/safari-26-macos.toml")),
 ];
@@ -194,6 +327,68 @@ pub fn builtin_profile(name: &str) -> Result<Profile, ProfileError> {
 }
 
 impl Profile {
+    /// How `newer` differs from this profile, one line per difference, for
+    /// spotting a browser update (drift). GREASE values are ignored, and so is
+    /// the extension order when the browser shuffles it. Empty: same
+    /// fingerprint. Names, notes and the `verified` flag are not compared.
+    pub fn diff(&self, newer: &Profile) -> Vec<String> {
+        let mut out = Vec::new();
+        push_diff(&mut out, "browser", format!("{} {}", self.meta.browser, self.meta.version), format!("{} {}", newer.meta.browser, newer.meta.version));
+        push_diff(&mut out, "user_agent", format!("{:?}", self.meta.user_agent), format!("{:?}", newer.meta.user_agent));
+        diff_tls("tls", &self.tls, &newer.tls, &mut out);
+        match (&self.quic, &newer.quic) {
+            (Some(x), Some(y)) => {
+                diff_tls("quic.tls", &x.tls, &y.tls, &mut out);
+                let summary = |q: &QuicProfile| {
+                    let mut params: Vec<String> = q.transport_parameters.iter().map(TransportParameter::describe).collect();
+                    if q.permute_transport_parameters {
+                        params.sort();
+                    }
+                    format!("{:?}", (q.version, q.dcid_len, q.scid_len, q.initial_size, q.chaos_protection, q.permute_transport_parameters, params))
+                };
+                push_diff(&mut out, "quic", summary(x), summary(y));
+                push_diff(&mut out, "quic.http3", format!("{:?}", x.http3), format!("{:?}", y.http3));
+            }
+            (x, y) => push_diff(&mut out, "quic", format!("{}", x.is_some()), format!("{}", y.is_some())),
+        }
+        let mut cmp = |what: &str, a: String, b: String| push_diff(&mut out, what, a, b);
+        match (&self.http2, &newer.http2) {
+            (Some(x), Some(y)) => {
+                cmp("http2.settings", format!("{:?}", x.settings), format!("{:?}", y.settings));
+                cmp("http2.window_update", x.window_update.to_string(), y.window_update.to_string());
+                cmp("http2.pseudo_header_order", format!("{:?}", x.pseudo_header_order), format!("{:?}", y.pseudo_header_order));
+                cmp("http2.headers_priority", format!("{:?}", x.headers_priority), format!("{:?}", y.headers_priority));
+                cmp("http2.priority_frames", format!("{:?}", x.priority_frames), format!("{:?}", y.priority_frames));
+            }
+            (x, y) => cmp("http2", format!("{}", x.is_some()), format!("{}", y.is_some())),
+        }
+        if let (Some(x), Some(y)) = (&self.headers, &newer.headers) {
+            for (what, l, r) in [("navigate", &x.navigate, &y.navigate), ("fetch", &x.fetch, &y.fetch)] {
+                let names = |v: &Vec<(String, String)>| v.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+                cmp(&format!("headers.{what} order"), format!("{:?}", names(l)), format!("{:?}", names(r)));
+                // Brave picks the accept-language q values at random.
+                let normal = |n: &str, v: &str| {
+                    if n == "accept-language" && self.meta.browser == "brave" {
+                        v.split(',').map(|p| p.split(';').next().unwrap_or("")).collect::<Vec<_>>().join(",")
+                    } else {
+                        v.to_string()
+                    }
+                };
+                for (n, v) in r {
+                    if let Some((_, old)) = l.iter().find(|(m, _)| m == n) {
+                        cmp(&format!("headers.{what}.{n}"), format!("{:?}", normal(n, old)), format!("{:?}", normal(n, v)));
+                    }
+                }
+            }
+            cmp("headers.navigate_order", format!("{:?}", x.navigate_order), format!("{:?}", y.navigate_order));
+            cmp("headers.fetch_order", format!("{:?}", x.fetch_order), format!("{:?}", y.fetch_order));
+        }
+        if let (Some(x), Some(y)) = (&self.websocket, &newer.websocket) {
+            cmp("websocket", format!("{x:?}"), format!("{y:?}"));
+        }
+        out
+    }
+
     pub fn from_toml(text: &str) -> Result<Self, ProfileError> {
         Ok(toml::from_str(text)?)
     }
@@ -225,6 +420,7 @@ impl Profile {
             cert_compression_algorithms: hello.cert_compression_algorithms(),
             delegated_credentials: hello.delegated_credentials(),
             record_size_limit: hello.record_size_limit(),
+            resumption: None,
             extension_data: hello
                 .extensions
                 .iter()
@@ -232,7 +428,7 @@ impl Profile {
                 .map(|e| (format!("{:04x}", e.id), to_hex(&e.data)))
                 .collect(),
         };
-        Self { meta, tls, http2: None, headers: None }
+        Self { meta, tls, http2: None, headers: None, websocket: None, quic: None }
     }
 
     pub fn ja4_input(&self) -> Ja4Input {
@@ -364,30 +560,7 @@ impl Profile {
             kv_str(&mut out, "notes", n);
         }
 
-        let t = &self.tls;
-        out.push_str("\n[tls]\n");
-        kv_hex16(&mut out, "cipher_suites", &t.cipher_suites);
-        kv_hex16(&mut out, "extensions", &t.extensions);
-        let _ = writeln!(out, "permute_extensions = {}", t.permute_extensions);
-        kv_hex16(&mut out, "supported_groups", &t.supported_groups);
-        kv_hex16(&mut out, "key_share_groups", &t.key_share_groups);
-        kv_hex16(&mut out, "signature_algorithms", &t.signature_algorithms);
-        kv_hex16(&mut out, "supported_versions", &t.supported_versions);
-        kv_strs(&mut out, "alpn", &t.alpn);
-        kv_strs(&mut out, "alps_protocols", &t.alps_protocols);
-        kv_hex8(&mut out, "ec_point_formats", &t.ec_point_formats);
-        kv_hex8(&mut out, "psk_key_exchange_modes", &t.psk_key_exchange_modes);
-        kv_hex16(&mut out, "cert_compression_algorithms", &t.cert_compression_algorithms);
-        kv_hex16(&mut out, "delegated_credentials", &t.delegated_credentials);
-        if let Some(limit) = t.record_size_limit {
-            let _ = writeln!(out, "record_size_limit = {limit}");
-        }
-        if !t.extension_data.is_empty() {
-            out.push_str("\n[tls.extension_data]\n");
-            for (id, data) in &t.extension_data {
-                let _ = writeln!(out, "{} = {}", quote(id), quote(data));
-            }
-        }
+        write_tls(&mut out, "tls", &self.tls);
 
         if let Some(h2) = &self.http2 {
             out.push_str("\n[http2]\n");
@@ -423,8 +596,130 @@ impl Profile {
             names(&mut out, "navigate_order", &h.navigate_order);
             names(&mut out, "fetch_order", &h.fetch_order);
         }
+        if let Some(ws) = &self.websocket {
+            out.push_str("\n[websocket]\n");
+            kv_strs(&mut out, "alpn", &ws.alpn);
+            kv_hex16(&mut out, "drop_extensions", &ws.drop_extensions);
+            let _ = writeln!(out, "early_data = {}", ws.early_data);
+            kv_pairs(&mut out, "headers", &ws.headers);
+        }
+        if let Some(q) = &self.quic {
+            out.push_str("\n[quic]\n");
+            let _ = writeln!(out, "version = {}", q.version);
+            let _ = writeln!(out, "dcid_len = {}", q.dcid_len);
+            let _ = writeln!(out, "scid_len = {}", q.scid_len);
+            let _ = writeln!(out, "initial_size = {}", q.initial_size);
+            let _ = writeln!(out, "chaos_protection = {}", q.chaos_protection);
+            let _ = writeln!(out, "permute_transport_parameters = {}", q.permute_transport_parameters);
+            out.push_str("transport_parameters = [\n");
+            for p in &q.transport_parameters {
+                let value = match (p.int, &p.hex) {
+                    (Some(v), _) => format!(", int = {v}"),
+                    (None, Some(h)) => format!(", hex = {}", quote(h)),
+                    (None, None) => String::new(),
+                };
+                let _ = writeln!(out, "    {{ id = 0x{:04x}{value} }}, # {}", p.id, crate::quic::transport_parameter_name(p.id));
+            }
+            out.push_str("]\n");
+            write_tls(&mut out, "quic.tls", &q.tls);
+            let h = &q.http3;
+            out.push_str("\n[quic.http3]\n");
+            let settings: Vec<String> = h.settings.iter().map(|(id, v)| format!("[0x{id:x}, {v}]")).collect();
+            let _ = writeln!(out, "settings = [{}]", settings.join(", "));
+            let _ = writeln!(out, "grease_frame = {}", h.grease_frame);
+            let _ = writeln!(out, "priority_update = {}", h.priority_update);
+            kv_strs(&mut out, "pseudo_header_order", &h.pseudo_header_order);
+        }
         out
     }
+}
+
+/// Appends "what: old -> new" when the two differ.
+fn push_diff(out: &mut Vec<String>, what: &str, a: String, b: String) {
+    if a != b {
+        out.push(format!("{what}: {a} -> {b}"));
+    }
+}
+
+fn hex_list_stripped(v: &[u16]) -> String {
+    let v: Vec<String> = crate::grease::strip(v).iter().map(|x| format!("{x:04x}")).collect();
+    format!("[{}]", v.join(" "))
+}
+
+/// Differences between two TLS profiles, prefixed with `p` ("tls", "quic.tls").
+fn diff_tls(p: &str, a: &TlsProfile, b: &TlsProfile, out: &mut Vec<String>) {
+    let mut cmp = |what: &str, x: String, y: String| push_diff(out, what, x, y);
+    let hex = hex_list_stripped;
+    cmp(&format!("{p}.cipher_suites"), hex(&a.cipher_suites), hex(&b.cipher_suites));
+    cmp(&format!("{p}.permute_extensions"), a.permute_extensions.to_string(), b.permute_extensions.to_string());
+    if a.permute_extensions && b.permute_extensions {
+        let sorted = |v: &[u16]| {
+            let mut v = crate::grease::strip(v);
+            v.sort_unstable();
+            v
+        };
+        cmp(&format!("{p}.extensions (sorted)"), hex(&sorted(&a.extensions)), hex(&sorted(&b.extensions)));
+    } else {
+        cmp(&format!("{p}.extensions"), hex(&a.extensions), hex(&b.extensions));
+    }
+    cmp(&format!("{p}.supported_groups"), hex(&a.supported_groups), hex(&b.supported_groups));
+    cmp(&format!("{p}.key_share_groups"), hex(&a.key_share_groups), hex(&b.key_share_groups));
+    cmp(&format!("{p}.signature_algorithms"), hex(&a.signature_algorithms), hex(&b.signature_algorithms));
+    cmp(&format!("{p}.supported_versions"), hex(&a.supported_versions), hex(&b.supported_versions));
+    cmp(&format!("{p}.alpn"), format!("{:?}", a.alpn), format!("{:?}", b.alpn));
+    cmp(&format!("{p}.alps_protocols"), format!("{:?}", a.alps_protocols), format!("{:?}", b.alps_protocols));
+    cmp(&format!("{p}.ec_point_formats"), format!("{:?}", a.ec_point_formats), format!("{:?}", b.ec_point_formats));
+    cmp(&format!("{p}.psk_key_exchange_modes"), format!("{:?}", a.psk_key_exchange_modes), format!("{:?}", b.psk_key_exchange_modes));
+    cmp(&format!("{p}.cert_compression_algorithms"), hex(&a.cert_compression_algorithms), hex(&b.cert_compression_algorithms));
+    cmp(&format!("{p}.delegated_credentials"), hex(&a.delegated_credentials), hex(&b.delegated_credentials));
+    cmp(&format!("{p}.record_size_limit"), format!("{:?}", a.record_size_limit), format!("{:?}", b.record_size_limit));
+    let shuffled = a.permute_extensions && b.permute_extensions;
+    let res = |r: &Option<Resumption>| {
+        r.as_ref().map(|r| {
+            let order = if shuffled { String::new() } else { hex(&r.extensions) };
+            (r.early_data, r.drops_session_ticket, order)
+        })
+    };
+    cmp(&format!("{p}.resumption"), format!("{:?}", res(&a.resumption)), format!("{:?}", res(&b.resumption)));
+    for (k, v) in &b.extension_data {
+        cmp(&format!("{p}.extension_data.{k}"), format!("{:?}", a.extension_data.get(k)), format!("{:?}", Some(v)));
+    }
+    for k in a.extension_data.keys().filter(|k| !b.extension_data.contains_key(*k)) {
+        cmp(&format!("{p}.extension_data.{k}"), "present".into(), "gone".into());
+    }
+}
+
+fn write_tls(out: &mut String, section: &str, t: &TlsProfile) {
+    let _ = writeln!(out, "\n[{section}]");
+    kv_hex16(out, "cipher_suites", &t.cipher_suites);
+    kv_hex16(out, "extensions", &t.extensions);
+    let _ = writeln!(out, "permute_extensions = {}", t.permute_extensions);
+    kv_hex16(out, "supported_groups", &t.supported_groups);
+    kv_hex16(out, "key_share_groups", &t.key_share_groups);
+    kv_hex16(out, "signature_algorithms", &t.signature_algorithms);
+    kv_hex16(out, "supported_versions", &t.supported_versions);
+    kv_strs(out, "alpn", &t.alpn);
+    kv_strs(out, "alps_protocols", &t.alps_protocols);
+    kv_hex8(out, "ec_point_formats", &t.ec_point_formats);
+    kv_hex8(out, "psk_key_exchange_modes", &t.psk_key_exchange_modes);
+    kv_hex16(out, "cert_compression_algorithms", &t.cert_compression_algorithms);
+    kv_hex16(out, "delegated_credentials", &t.delegated_credentials);
+    if let Some(limit) = t.record_size_limit {
+        let _ = writeln!(out, "record_size_limit = {limit}");
+    }
+    if let Some(r) = &t.resumption {
+        let _ = writeln!(out, "\n[{section}.resumption]");
+        let _ = writeln!(out, "early_data = {}", r.early_data);
+        let _ = writeln!(out, "drops_session_ticket = {}", r.drops_session_ticket);
+        kv_hex16(out, "extensions", &r.extensions);
+    }
+    if !t.extension_data.is_empty() {
+        let _ = writeln!(out, "\n[{section}.extension_data]");
+        for (id, data) in &t.extension_data {
+            let _ = writeln!(out, "{} = {}", quote(id), quote(data));
+        }
+    }
+
 }
 
 fn quote(s: &str) -> String {
@@ -594,6 +889,23 @@ mod tests {
         ];
         assert!(p.akamai_h2().unwrap().contains("|3:0:0:201,5:0:0:101|"));
         assert_eq!(Profile::from_toml(&p.to_toml()).unwrap(), p);
+    }
+
+    #[test]
+    fn diff_ignores_shuffle_and_grease_but_sees_changes() {
+        let a = builtin_profile("chrome-159-windows").unwrap();
+        let mut b = a.clone();
+        b.tls.extensions.reverse();
+        b.meta.notes = Some("other".into());
+        assert!(a.diff(&b).is_empty(), "{:?}", a.diff(&b));
+        b.tls.cipher_suites.retain(|c| *c != 0x0035);
+        b.meta.version = "160".into();
+        let d = a.diff(&b);
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert!(d[0].starts_with("browser: chrome 159 -> chrome 160"));
+        assert!(d[1].starts_with("tls.cipher_suites"));
+        let edge = builtin_profile("edge-159-windows").unwrap();
+        assert!(a.diff(&edge).iter().any(|l| l.starts_with("tls.extensions (sorted)")));
     }
 
     #[test]

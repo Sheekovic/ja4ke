@@ -8,3 +8,4 @@ __pycache__/
 /bindings/python/dist
 .pytest_cache/
 *.pdb
+/site

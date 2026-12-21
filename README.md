@@ -66,6 +66,8 @@ the outside.
 | Profile | JA4 (TLS) | Akamai (HTTP/2) | Header order |
 |---|---|---|---|
 | `chrome-159-windows` | `t13d1517h2_8daaf6152771_cb7bf5808d99` | `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p` | ✅ identical |
+| `edge-159-windows` | `t13d1516h2_8daaf6152771_806a8c22fdea` | `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p` | ✅ identical |
+| `brave-159-windows` | `t13d1516h2_8daaf6152771_806a8c22fdea` | `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p` | ✅ identical |
 | `firefox-162-windows` | `t13d1517h2_8daaf6152771_3cbfd9057e0d` | `1:65536;2:0;4:131072;5:16384\|12517377\|0\|m,p,a,s` | ✅ identical |
 | `safari-26-macos` | `t13d2013h2_a09f3c656075_7f0f34a4126d` | `2:0;3:100;4:2097152;9:1\|10420225\|0\|m,s,a,p` | ✅ identical |
 
@@ -74,17 +76,33 @@ key shares (X25519MLKEM768), Firefox's delegated credentials, Safari's duplicate
 signature algorithm and legacy 3DES ciphers. All of it is sent exactly as the
 browser sends it, and the test suite fails if any field drifts.
 
+Over **HTTP/3** the Chromium profiles send the browser's QUIC fingerprint too:
+JA4 `q13d0312h3_55b375c5d22e_178839b6cec1` for Chrome (as
+[quic.browserleaks.com](https://quic.browserleaks.com) reports it for both),
+the same transport parameters, connection ID lengths, Initial size, "chaos
+protection" frame layout and HTTP/3 SETTINGS.
+
 ## What you get
 
 - 🧬 **Exact TLS fingerprints** on a patched BoringSSL, the TLS library Chrome itself uses
-- ⚡ **HTTP/2** with the browser's SETTINGS, priorities and frame order, plus HTTP/1.1 fallback
-- 🍪 **A real session**: cookie jar (save/load as JSON), redirects, connection reuse
+- ⚡ **HTTP/2** with the browser's SETTINGS, priorities and frame order, plus HTTP/1.1
+  with the browser's 6 connections per host
+- 🚀 **HTTP/3 over QUIC** after `Alt-Svc`, exactly like Chrome, with its QUIC fingerprint
+- 🍪 **A real session**: cookie jar (save/load as JSON), redirects, connection reuse,
+  TLS session resumption on later connections
+- 📡 **Streaming** bodies, downloads to disk, server-sent events, file uploads
+- 🔌 **WebSockets** with the browser's upgrade request and TLS
+- 🧩 **JavaScript when you need it**: `run_js` (embedded QuickJS) for scripts that
+  compute a token, `Session.browse()` to pass a check once in the real browser and
+  carry on over HTTP with its cookies
 - 🧭 **Browser logic built in**: `sec-fetch-site`, `referer` (Chrome's referrer policy)
   and `origin` computed the way the browser would, for page loads *and* `fetch()` calls
 - 🌐 **Proxies** per session: `http://`, `socks5://`, `socks5h://`, with authentication
 - 🗜️ **gzip, deflate, Brotli, zstd** decoded for you
 - 🔀 **Sync and async**: `Session` and `AsyncSession`; requests release the GIL
-- 🖥️ **Runs where your code runs**: Linux servers (x86_64 and ARM), Windows, macOS
+- 🖥️ **Runs where your code runs**: Linux servers (x86_64 and ARM, glibc and Alpine),
+  Windows, macOS
+- 🤖 **An [AI skill](skills/)** so coding assistants write ja4ke code the right way
 
 ## Quick start
 
@@ -142,9 +160,11 @@ asyncio.run(main())
 pip install ja4ke
 ```
 
-Wheels for Linux (x86_64 and aarch64, `manylinux_2_28`: Ubuntu 20.04+, Debian 11+,
-RHEL 8+), Windows (x64) and macOS (Apple Silicon and Intel). One `abi3` wheel per
-platform covers Python 3.9 and newer. Nothing to compile on
+Wheels for Linux (x86_64 and aarch64; `manylinux_2_28`: Ubuntu 20.04+, Debian 11+,
+RHEL 8+, and `musllinux_1_2`: Alpine), Windows (x64 and ARM64) and macOS (Apple
+Silicon and Intel). One `abi3` wheel per platform covers Python 3.9 and newer, plus
+wheels for free-threaded 3.13t and 3.14t; the sdist builds anywhere else.
+Documentation: [sheekovic.github.io/ja4ke](https://sheekovic.github.io/ja4ke/). Nothing to compile on
 the server: no Rust, no BoringSSL, no browser.
 
 ## Help ja4ke support every browser
@@ -174,20 +194,23 @@ DNS that maps it back to the IP.
 
 - 🐛 **Found a site where ja4ke gets blocked but the real browser doesn't?** Open an
   issue with the profile and what you saw. That's how fingerprint gaps get found.
-- 🧪 **Code**: HTTP/3/QUIC, TLS session resumption, HTTP/1.1 keep-alive and header
-  capture, more JA4 variants (JA4H, JA4X). Check the roadmap below.
+- 🧪 **Code**: QUIC 0-RTT, HTTP/3 for Firefox and Safari, more JA4 variants (JA4H,
+  JA4X). Check the roadmap below.
 - 📖 **Docs and examples**: recipes for scrapers, API clients, test harnesses.
 
 ## How it works
 
 | Path | What |
 |---|---|
-| `crates/ja4ke-core` | Profiles, ClientHello parser, JA4, Akamai HTTP/2 fingerprint |
+| `crates/ja4ke-core` | Profiles, ClientHello parser, JA4, Akamai HTTP/2 fingerprint, QPACK, QUIC parsing |
 | `crates/ja4ke-core/profiles` | The built-in browser profiles (TOML) |
-| `crates/ja4ke-capture` | The capture tool: a local TLS + HTTP/2 server that records a browser |
-| `crates/ja4ke-client` | The Session: BoringSSL TLS, HTTP/2, HTTP/1.1, cookies, proxies |
+| `crates/ja4ke-capture` | The capture tool: local TLS + HTTP/2, WebSocket and QUIC + HTTP/3 servers that record a browser |
+| `crates/ja4ke-client` | The Session: BoringSSL TLS, HTTP/1.1, HTTP/2, HTTP/3, WebSockets, cookies, proxies, QuickJS |
 | `vendor/btls-sys` | BoringSSL build with ja4ke's patch |
+| `vendor/quinn-proto` | quinn's QUIC state machine with Chrome's "chaos protection" patch |
 | `bindings/python` | The `ja4ke` Python package (PyO3 + maturin) |
+| `skills/ja4ke` | The AI skill |
+| `fuzz` | cargo-fuzz targets for the parsers |
 
 The TLS layer maps every field of a profile to a BoringSSL setting and **refuses**
 any profile it cannot reproduce exactly, so you never get a silently different
@@ -202,7 +225,7 @@ algorithms BoringSSL supports, against Mozilla's root store.
 python -m venv .venv
 .venv/Scripts/python -m pip install maturin pytest
 cargo test
-.venv/Scripts/python -m maturin develop -m bindings/python/Cargo.toml
+.venv/Scripts/python -m maturin develop
 .venv/Scripts/python -m pytest bindings/python/tests
 ```
 
@@ -215,14 +238,53 @@ public sites.
 
 ## Roadmap
 
+ja4ke is young. This is what is done and everything we know it still lacks, so you
+know what to expect today and where help counts most. Ideas and pull requests are
+welcome.
+
+**Done in 0.1.0**
+
 - [x] Exact TLS ClientHello from profiles (BoringSSL)
-- [x] HTTP/2 fingerprint, header order, cookies, redirects, proxies, sync + async
+- [x] HTTP/2 fingerprint, header order per request type, cookies, redirects, proxies, sync + async
 - [x] Capture tool for TLS, HTTP/2 and headers, local or over the network
 - [x] Chrome 159, Firefox 162, Safari 26 (macOS)
-- [x] Wheel builds for Linux, Windows and macOS
-- [x] PyPI release
-- [ ] More profiles: Safari iOS, Chrome Android/macOS, Edge (**[you can help](#help-ja4ke-support-every-browser)**)
-- [ ] TLS session resumption, HTTP/1.1 keep-alive, HTTP/3 / QUIC
+- [x] Wheels for Linux, Windows and macOS on PyPI
+
+**Done since 0.1.0** (in the next release)
+
+- [x] Edge 159 and Brave (Chromium 159) on Windows
+- [x] A scheduled job that captures the current stable browsers and flags any drift from the profiles (an issue per drift)
+- [x] TLS session resumption (session tickets / PSK) and the 0-RTT offer, as browsers do on their second connection
+- [x] HTTP/1.1 keep-alive and pooling, 6 connections per host, Happy Eyeballs
+- [x] HTTP/3 / QUIC with the browser's QUIC and HTTP/3 fingerprint, and Alt-Svc upgrades (Chrome, Edge, Brave)
+- [x] Consistency checks: a warning when custom headers contradict the profile
+- [x] Locale per session (`accept-language` in the browser's format)
+- [x] JavaScript: `run_js` (QuickJS) and `Session.browse()` (see the [JavaScript plan](https://github.com/Sheekovic/ja4ke/blob/main/docs/javascript.md))
+- [x] Streaming responses, sync and async, and downloads to file
+- [x] File uploads (`files=`, multipart/form-data in the browser's boundary format)
+- [x] WebSocket with the browser's handshake, TLS and `permessage-deflate`
+- [x] Per-request `timeout`, `proxy` and `allow_redirects`; configurable retries
+- [x] Auth helpers (Basic, Bearer) and client certificates
+- [x] Server-sent events
+- [x] sdist, Alpine / musl wheels, Windows on ARM64, free-threaded Python (3.13t / 3.14t)
+- [x] Published comparison with curl_cffi and tls-client, and benchmarks
+- [x] Daily tests against public fingerprinting services
+- [x] Fuzzing for the ClientHello, HTTP/1.1, WebSocket, decoding and profile parsers
+- [x] Documentation site
+- [x] An AI skill for coding assistants
+
+**Still to do** (**[you can help](#help-ja4ke-support-every-browser)**: one capture is enough for a browser)
+
+- [ ] Chrome on macOS, Linux and Android (the scheduled job captures macOS and Linux; the profiles need adding)
+- [ ] Firefox on macOS, Linux and Android
+- [ ] Safari on iOS and iPadOS, Opera, Samsung Internet
+- [ ] HTTP/3 for Firefox and Safari profiles (capture their QUIC layer)
+- [ ] QUIC 0-RTT and `google_initial_rtt` on resumed HTTP/3 connections
+- [ ] Opening a pull request automatically with each new browser version's profile
+- [ ] Timezone and other JavaScript-visible settings matched to the proxy's country in `browse()`
+- [ ] A test suite against real protected sites, run on a schedule
+- [ ] Linux on older glibc (manylinux2014, end of life)
+- [ ] A generated API reference in the documentation site
 
 ## License
 

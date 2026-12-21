@@ -9,8 +9,13 @@ pub mod clienthello;
 pub mod grease;
 pub mod ja4;
 pub mod profile;
+pub mod qpack;
+pub mod quic;
 
 pub use clienthello::{ClientHello, Extension, ParseError};
 pub use ja4::{Ja4, Ja4Input};
 pub use profile::{builtin_profile, builtin_profile_names, Profile, ProfileError};
-pub use profile::{HeaderProfile, Http2Profile, Meta, Priority, PriorityFrame};
+pub use profile::{
+    HeaderProfile, Http2Profile, Http3Profile, Meta, Priority, PriorityFrame, QuicProfile, Resumption,
+    TransportParameter, WebSocketProfile,
+};

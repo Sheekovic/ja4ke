@@ -1,0 +1,53 @@
+# cargo-fuzz targets (nightly):  cargo +nightly fuzz run h1_response
+# The same entry points run on stable in crates/ja4ke-client/tests/fuzz_smoke.rs.
+[package]
+name = "ja4ke-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ja4ke-core = { path = "../crates/ja4ke-core" }
+ja4ke-client = { path = "../crates/ja4ke-client" }
+
+# Not part of the main workspace (it needs nightly), but it shares the
+# patched BoringSSL.
+[workspace]
+
+[patch.crates-io]
+btls-sys = { path = "../vendor/btls-sys" }
+quinn-proto = { path = "../vendor/quinn-proto" }
+
+[[bin]]
+name = "h1_response"
+path = "fuzz_targets/h1_response.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "websocket_frames"
+path = "fuzz_targets/websocket_frames.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "client_hello"
+path = "fuzz_targets/client_hello.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "profile_toml"
+path = "fuzz_targets/profile_toml.rs"
+test = false
+doc = false
