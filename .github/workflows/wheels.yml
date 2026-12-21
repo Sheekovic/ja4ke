@@ -241,8 +241,8 @@ jobs:
       - name: Check the wheels
         run: |
           ls -l dist
-          # 8 abi3 wheels + 3 platforms x 2 free-threaded versions, and the sdist.
-          test "$(ls dist/*.whl | wc -l)" -eq 14
+          # 8 abi3 wheels + 3 free-threaded (3.14t) wheels, and the sdist.
+          test "$(ls dist/*.whl | wc -l)" -eq 11
           test "$(ls dist/*.tar.gz | wc -l)" -eq 1
           python3 -m pip install -q twine && python3 -m twine check --strict dist/*
       - uses: actions/upload-artifact@v7
