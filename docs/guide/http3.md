@@ -116,3 +116,7 @@ with an `Alt-Svc: h3` header and reloads it until Safari moves onto QUIC, as
 it would on a real site. That needs the capture certificate trusted
 system-wide, so Safari runs only with `--throwaway-machine` (a CI runner or a
 VM), and `--ios-simulator` captures iOS Safari in Xcode's simulator.
+`--android-emulator` captures Chrome or Firefox in a running Android emulator
+over adb: the page is opened at `ja4ke.test`, which the browser maps to
+`10.0.2.2` (the emulator's alias for the host's loopback), so TCP and QUIC both
+reach the capture server.

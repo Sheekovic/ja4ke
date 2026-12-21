@@ -402,9 +402,11 @@ def android_setup(package: str) -> str:
     version."""
     if adb("shell", "getprop", "ro.kernel.qemu") != "1":
         raise SystemExit("--android-emulator: the adb device is not an emulator")
-    adb("root")
+    # Root (a Google APIs image) lets the browser read its flags and config
+    # from /data/local/tmp. A Play Store image has no root: Chrome there reads
+    # its flags only with chrome://flags#enable-command-line-on-non-rooted-devices.
+    adb("root", check=False)
     adb("wait-for-device")
-    # The browser reads its flags or config from /data/local/tmp.
     adb("shell", "setenforce", "0", check=False)
     m = re.search(r"versionName=(\S+)", adb("shell", "dumpsys", "package", package))
     if not m:

@@ -43,9 +43,10 @@ jobs:
           - { os: windows-latest, browser: firefox, id: firefox-Windows }
           - { os: windows-latest, browser: edge, id: edge-Windows }
           - { os: windows-latest, browser: opera, id: opera-Windows }
-          # Android in the emulator (Google APIs image, rootable): the browser's
-          # own networking stack, as the iOS simulator has iOS's.
-          - { os: ubuntu-24.04, browser: chrome, id: chrome-Android, extra: --android-emulator }
+          # Firefox for Android in the emulator (Google APIs image, rootable):
+          # Mozilla's release APK on Android's own networking stack, as the iOS
+          # simulator has iOS's. Not Chrome: the image's Chrome is months old
+          # and only the Play Store updates it.
           - { os: ubuntu-24.04, browser: firefox, id: firefox-Android, extra: --android-emulator }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -91,8 +92,6 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS-${{ matrix.browser }}-${{ matrix.id }}" in
-            *-chrome-Android)
-              echo "using the emulator image's Chrome" ;;
             *-firefox-Android)
               # Mozilla's release APK for the emulator's x86_64, from archive.mozilla.org.
               v=$(curl -sSf https://product-details.mozilla.org/1.0/mobile_versions.json \

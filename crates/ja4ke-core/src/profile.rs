@@ -390,6 +390,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("chrome-159-windows", include_str!("../profiles/chrome-159-windows.toml")),
     ("chrome-baseline", include_str!("../profiles/chrome-baseline.toml")),
     ("edge-159-windows", include_str!("../profiles/edge-159-windows.toml")),
+    ("firefox-162-android", include_str!("../profiles/firefox-162-android.toml")),
     ("firefox-162-linux", include_str!("../profiles/firefox-162-linux.toml")),
     ("firefox-162-macos", include_str!("../profiles/firefox-162-macos.toml")),
     ("firefox-162-windows", include_str!("../profiles/firefox-162-windows.toml")),
