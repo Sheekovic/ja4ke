@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-21
+
 ### Added
 
 - `ja4ke-capture --serve DIR`: a capture server that stays up and records

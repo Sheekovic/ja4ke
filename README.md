@@ -327,6 +327,13 @@ welcome.
 - [x] Documentation site, with a generated API reference
 - [x] An AI skill for coding assistants
 
+**Done in 0.1.2**
+
+- [x] Safari 27 and Chrome 160 on a real iPhone, Chrome 159 on a real Samsung Galaxy, Opera GX 142 on Windows (20 profiles)
+- [x] `ja4ke-capture --serve`: a capture server that records every browser that opens it, HTTP/3 included, and names each capture
+- [x] `browse()` refuses a phone's profile instead of opening desktop Chrome
+- [x] [ja4ke.com](https://ja4ke.com)
+
 **Still to do** (**[you can help](#help-ja4ke-support-every-browser)**: one capture is enough for a browser)
 
 
