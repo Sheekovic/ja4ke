@@ -27,6 +27,20 @@ items = s.get("https://example.com/api/items")               # ja4ke, with its c
   runs it without one; its user agent and client hints (which would say
   `HeadlessChrome`) are then set from the profile, as is `accept-language` when
   the session has a `locale`.
+- The page's JavaScript sees the place you give: `timezone="Europe/Berlin"`
+  (`Intl`, `Date`), `geolocation=(52.52, 13.40)` (granted to the page, with an
+  optional accuracy in metres as a third value) and the session's `locale`
+  (`navigator.language`, `Intl`), or `locale=` for this call.
+  `timezone="auto"` and `geolocation="auto"` use where the proxy's exit IP
+  is: ja4ke asks `geo_service` (default `https://ipinfo.io/json`; any JSON
+  with `timezone` and `loc` or `latitude`/`longitude`) through the proxy, so
+  a German proxy gets a browser on Berlin time. Without a proxy, `"auto"`
+  changes nothing: the browser already is where the machine is.
+
+  ```python
+  s = ja4ke.Session("chrome-159-windows", proxy="http://de-proxy:8080", locale="de-DE")
+  s.browse("https://example.com/", timezone="auto", geolocation="auto")
+  ```
 - Each call starts a fresh browser profile in a temporary folder and deletes it
   afterwards; nothing touches your own browser profile. DevTools listens on
   127.0.0.1 only and accepts only ja4ke's connection.

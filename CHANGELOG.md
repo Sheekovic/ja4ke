@@ -61,8 +61,20 @@ measured WebSocket handshake.
 - `Session.browse()`: open a page once in the profile's real browser (Chrome,
   Edge or Brave, through the session's proxy, headless optional) and carry its
   cookies on over HTTP.
+- `browse(timezone=, geolocation=, locale=)`: the time zone, position and
+  locale the page's JavaScript sees; `"auto"` takes them from the proxy's
+  exit IP (looked up through the proxy).
 
 ### Tools, packaging and docs
+
+- `scripts/protected_sites.py`, run daily: sites behind Akamai, Cloudflare,
+  DataDome, HUMAN and Kasada opened with ja4ke, a plain client and the real
+  Chrome from the same machine; the run fails when the browser gets through
+  and ja4ke does not. `BrowseResult` gained `status` and `headers` (the
+  page's first response).
+- The weekly capture opens a pull request with new and changed profiles
+  (`scripts/add_profile.py` adds a captured profile to the built-in ones), and
+  captures Firefox's QUIC layer too.
 
 - `ja4ke-capture --quic` and `scripts/capture.py --quic` record a browser's
   QUIC and HTTP/3 layer; `scripts/capture.py` drives a browser unattended;

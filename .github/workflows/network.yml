@@ -3,6 +3,11 @@
 # each profile's fingerprint, and catch breakage from the outside world
 # (a server change, a CDN rejecting a fingerprint). On pushes these tests run
 # only in the wheel workflow's test job.
+#
+# The protected job opens sites behind Akamai, Cloudflare, DataDome, HUMAN and
+# Kasada with ja4ke, a plain client and the real Chrome from the same runner
+# (scripts/protected_sites.py). It fails when the browser gets through and
+# ja4ke does not.
 name: network
 
 on:
@@ -45,3 +50,30 @@ jobs:
           JA4KE_NETWORK: "1"
         # The profile checks cover whichever profiles the installed release has.
         run: cd bindings/python/tests && python -m pytest -q -k "peet or network"
+
+  protected:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: BoringSSL build tools
+        run: sudo apt-get install -y -q cmake clang libclang-dev
+      - name: The current Chrome
+        run: |
+          wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get install -y -q /tmp/chrome.deb
+      - name: Build ja4ke from this commit
+        run: |
+          python -m pip install -q maturin
+          maturin build --release -m bindings/python/Cargo.toml --out dist
+          python -m pip install dist/*.whl
+      - name: ja4ke, a plain client and the real Chrome on protected sites
+        # A virtual display: the browser runs with a real window, not headless.
+        run: xvfb-run -a python scripts/protected_sites.py --json protected.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: protected-sites
+          path: protected.json

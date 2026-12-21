@@ -52,6 +52,11 @@ _EXECUTABLES = {
 
 _PLATFORM_VERSION = {"Windows": "15.0.0", "macOS": "15.0.0", "Linux": "6.8.0"}
 
+#: Where ``timezone="auto"`` / ``geolocation="auto"`` look up the exit IP,
+#: through the session's proxy. Any service answering JSON with ``timezone``
+#: and ``loc`` ("lat,lon") or ``latitude``/``longitude`` works.
+GEO_SERVICE = "https://ipinfo.io/json"
+
 
 class BrowseError(RequestError):
     """The browser could not be started, or refused the handoff."""
@@ -66,6 +71,10 @@ class BrowseResult:
     cookies: list = field(default_factory=list)
     local_storage: dict = field(default_factory=dict)
     browser_version: str = ""
+    #: The status of the first response the page got (a challenge page's
+    #: 403, say, even if the page then passed it), and its headers.
+    status: int = 0
+    headers: dict = field(default_factory=dict)
 
 
 def find_browser(browser: str, executable: Optional[str] = None) -> str:
@@ -168,10 +177,20 @@ def browse(
     headless: bool = False,
     executable: Optional[str] = None,
     strict_version: bool = True,
+    timezone: Optional[str] = None,
+    geolocation: Any = None,
+    locale: Optional[str] = None,
+    geo_service: str = GEO_SERVICE,
 ) -> BrowseResult:
     profile = session.profile
     if until not in ("load", "domcontentloaded", "networkidle"):
         raise ValueError('until must be "load", "domcontentloaded" or "networkidle"')
+    if geolocation is not None and geolocation != "auto":
+        if not (isinstance(geolocation, (tuple, list)) and len(geolocation) in (2, 3)):
+            raise ValueError('geolocation must be (latitude, longitude[, accuracy]) or "auto"')
+        lat, lon = float(geolocation[0]), float(geolocation[1])
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("geolocation: latitude must be within ±90 and longitude within ±180")
     # Everything that can be refused is checked before anything is created.
     proxy_arg = None
     auth = None
@@ -187,6 +206,7 @@ def browse(
             from urllib.parse import unquote
             auth = (unquote(p.username), unquote(p.password or ""))
     exe = find_browser(profile.browser, executable)
+    place = _where(session, timezone, geolocation, geo_service)
 
     port = _free_port()
     data_dir = tempfile.mkdtemp(prefix="ja4ke-browse-")
@@ -237,6 +257,7 @@ def browse(
         if auth:
             cdp.call("Fetch.enable", {"handleAuthRequests": True}, sid)
         _match_identity(cdp, sid, session, full, headless)
+        _match_place(cdp, sid, session, url, place, locale)
 
         deadline = time.monotonic() + timeout
         cdp.call("Page.navigate", {"url": url}, sid)
@@ -263,11 +284,15 @@ def browse(
         cookies = cdp.call("Storage.getCookies").get("cookies", [])
         for c in cookies:
             session.set_cookie(_cookie_url(c), _set_cookie_header(c))
+        first = next((e["params"]["response"] for e in cdp.events
+                      if e.get("method") == "Network.responseReceived" and e["params"].get("type") == "Document"
+                      and e.get("sessionId") == sid), {})
         try:
             cdp.call("Browser.close", timeout=5)
         except Exception:  # noqa: BLE001 - the browser may close before answering
             pass
-        return BrowseResult(final_url, html, cookies, storage, full)
+        return BrowseResult(final_url, html, cookies, storage, full, int(first.get("status") or 0),
+                            {k.lower(): v for k, v in (first.get("headers") or {}).items()})
     finally:
         if ws is not None:
             try:
@@ -328,6 +353,71 @@ def _match_identity(cdp: _DevTools, sid: str, session: Any, full_version: str, h
             "wow64": False,
         }
     cdp.call("Network.setUserAgentOverride", params, sid)
+
+
+def _where(session: Any, timezone: Optional[str], geolocation: Any, geo_service: str) -> dict:
+    """The time zone and position to give the browser. ``"auto"`` asks
+    ``geo_service`` where the session's exit IP is, through the session's
+    proxy (with the session's profile); without a proxy the browser already
+    is where the machine is, so nothing is looked up or changed."""
+    place: dict = {}
+    if timezone not in (None, "auto"):
+        place["timezone"] = timezone
+    if geolocation not in (None, "auto"):
+        place["geolocation"] = tuple(float(x) for x in geolocation)
+    wanted = {k for k, v in (("timezone", timezone), ("geolocation", geolocation)) if v == "auto"}
+    if wanted and session.proxy:
+        from .session import Session
+
+        try:
+            with Session(session.profile, proxy=session.proxy, timeout=15) as s:
+                info = s.get(geo_service, kind="fetch").json()
+        except Exception as e:  # noqa: BLE001
+            raise BrowseError(f"could not look up the proxy's location at {geo_service}: {e}") from e
+        if "timezone" in wanted:
+            tz = info.get("timezone")
+            if isinstance(tz, dict):  # some services nest it: {"id": "Europe/Berlin", ...}
+                tz = tz.get("id") or tz.get("name")
+            if not tz:
+                raise BrowseError(f"{geo_service} gave no time zone for the proxy's IP")
+            place["timezone"] = tz
+        if "geolocation" in wanted:
+            if info.get("loc"):
+                lat, lon = (float(x) for x in str(info["loc"]).split(","))
+            elif info.get("latitude") is not None:
+                lat, lon = float(info["latitude"]), float(info["longitude"])
+            else:
+                raise BrowseError(f"{geo_service} gave no position for the proxy's IP")
+            # An IP gives a city, not a street: say so, as a browser on Wi-Fi
+            # positioning without GPS would.
+            place["geolocation"] = (lat, lon, 5000.0)
+    return place
+
+
+def _match_place(cdp: _DevTools, sid: str, session: Any, url: str, place: dict, locale: Optional[str]) -> None:
+    """Time zone, position and locale as JavaScript sees them
+    (``Intl``, ``Date``, ``navigator.geolocation``, ``navigator.language``)."""
+    if "timezone" in place:
+        try:
+            cdp.call("Emulation.setTimezoneOverride", {"timezoneId": place["timezone"]}, sid)
+        except BrowseError as e:
+            raise BrowseError(f"unknown time zone {place['timezone']!r}: {e}") from e
+    if "geolocation" in place:
+        lat, lon, *rest = place["geolocation"]
+        cdp.call("Emulation.setGeolocationOverride",
+                 {"latitude": lat, "longitude": lon, "accuracy": rest[0] if rest else 100.0}, sid)
+        # A position was asked for, so the page gets it without the prompt
+        # a person would have answered.
+        origin = "{0.scheme}://{0.netloc}".format(urlsplit(url))
+        cdp.call("Browser.grantPermissions", {"permissions": ["geolocation"], "origin": origin})
+    if locale is None:
+        lang = {k.lower(): v for k, v in session.headers}.get("accept-language")
+        locale = lang.split(",")[0].split(";")[0].strip() if lang else None
+    if locale:
+        try:
+            cdp.call("Emulation.setLocaleOverride", {"locale": locale}, sid)
+        except BrowseError as e:
+            raise BrowseError(f"unknown locale {locale!r}: {e}") from e
 
 
 def _wait_cookie(cdp: _DevTools, name: str, deadline: float) -> None:

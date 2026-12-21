@@ -171,8 +171,8 @@ the server: no Rust, no BoringSSL, no browser.
 
 **The most valuable contribution takes 2 minutes and no code: capture a browser.**
 Every browser, version and platform is a new profile, and you probably have one we
-don't: Chrome on Android or macOS, Safari on iPhone, Edge, Opera, Brave, Samsung
-Internet, a beta channel...
+don't: Chrome on Android or macOS, Safari on iPhone, Opera, Samsung Internet,
+Edge or Brave on another OS, a beta channel...
 
 1. Build the capture tool (`cargo build --release -p ja4ke-capture`; it needs only
    Rust, not BoringSSL), then run it:
@@ -261,6 +261,7 @@ welcome.
 - [x] Consistency checks: a warning when custom headers contradict the profile
 - [x] Locale per session (`accept-language` in the browser's format)
 - [x] JavaScript: `run_js` (QuickJS) and `Session.browse()` (see the [JavaScript plan](https://github.com/Sheekovic/ja4ke/blob/main/docs/javascript.md))
+- [x] `browse()` with the proxy's time zone and position (`timezone="auto"`, `geolocation="auto"`) and the session's locale
 - [x] Streaming responses, sync and async, and downloads to file
 - [x] File uploads (`files=`, multipart/form-data in the browser's boundary format)
 - [x] WebSocket with the browser's handshake, TLS and `permessage-deflate`
@@ -270,20 +271,20 @@ welcome.
 - [x] sdist, Alpine / musl wheels, Windows on ARM64, free-threaded Python 3.14t
 - [x] Published comparison with curl_cffi and tls-client, and benchmarks
 - [x] Daily tests against public fingerprinting services
+- [x] Daily tests against sites behind Akamai, Cloudflare, DataDome, HUMAN and Kasada, compared with the real Chrome on the same machine (`scripts/protected_sites.py`)
+- [x] A pull request with each new browser version's profile, from the weekly capture (`scripts/add_profile.py`)
 - [x] Fuzzing for the ClientHello, HTTP/1.1, WebSocket, decoding and profile parsers
 - [x] Documentation site, with a generated API reference
 - [x] An AI skill for coding assistants
 
 **Still to do** (**[you can help](#help-ja4ke-support-every-browser)**: one capture is enough for a browser)
 
-- [ ] Chrome on macOS, Linux and Android (the scheduled job captures macOS and Linux; the profiles need adding)
-- [ ] Firefox on macOS, Linux and Android
-- [ ] Safari on iOS and iPadOS, Opera, Samsung Internet
+- [ ] Chrome and Firefox on macOS and Linux (the weekly capture now opens a pull request with them; each needs a review)
+- [ ] Browsers that need a device to capture: Chrome and Firefox on Android, Safari on iOS and iPadOS, Samsung Internet
+- [ ] Opera (not on GitHub's runners, so it needs one capture from a user)
 - [ ] HTTP/3 for Safari profiles (capture its QUIC layer; needs a Mac)
-- [ ] Opening a pull request automatically with each new browser version's profile
-- [ ] Timezone and other JavaScript-visible settings matched to the proxy's country in `browse()`
-- [ ] A test suite against real protected sites, run on a schedule
-- [ ] Linux on older glibc (manylinux2014, end of life)
+
+**Won't do**: wheels for Linux on older glibc (manylinux2014 is end of life; manylinux_2_28 covers every distribution still supported).
 
 ## License
 

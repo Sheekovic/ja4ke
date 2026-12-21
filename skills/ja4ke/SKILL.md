@@ -136,7 +136,10 @@ Pick the lightest tool that works:
    version unless `strict_version=False`) installed on the machine. It goes
    through the session's proxy. `headless=True` works on servers without a
    display; the user agent and client hints are then corrected from the
-   profile. Use it once per identity, not per request.
+   profile. Use it once per identity, not per request. With a proxy, pass
+   `timezone="auto", geolocation="auto"` so the page's JavaScript sees the
+   proxy's time zone and position (looked up through the proxy), not the
+   server's; the session's `locale` is applied too.
 
 ## Errors
 

@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from ._forms import AuthLike, accept_language, auth_header, encode_multipart
 from ._ja4ke import Profile, RawSession, RequestError
 from ._stream import AsyncStreamResponse, ServerSentEvent, StreamResponse
-from ._browse import BrowseResult
+from ._browse import GEO_SERVICE, BrowseResult
 from ._browse import browse as _browse
 from ._js import run_js
 from ._websocket import AsyncWebSocket, WebSocket
@@ -472,6 +472,10 @@ class Session(_Base):
         headless: bool = False,
         executable: Optional[str] = None,
         strict_version: bool = True,
+        timezone: Optional[str] = None,
+        geolocation: Any = None,
+        locale: Optional[str] = None,
+        geo_service: str = GEO_SERVICE,
     ) -> BrowseResult:
         """Opens ``url`` once in the real browser of the profile (Chrome, Edge or
         Brave), through the session's proxy, and waits for ``until``
@@ -481,9 +485,19 @@ class Session(_Base):
 
         The installed browser must be the profile's version
         (``strict_version``). ``headless`` runs it without a window; its user
-        agent and client hints are then set from the profile."""
+        agent and client hints are then set from the profile.
+
+        What the page's JavaScript sees of the place: ``timezone`` (an IANA
+        name such as ``"Europe/Berlin"``), ``geolocation`` (``(latitude,
+        longitude[, accuracy_m])``, granted to the page) and ``locale``
+        (default: the session's ``locale``). ``timezone="auto"`` and
+        ``geolocation="auto"`` use where the proxy's exit IP is, looked up at
+        ``geo_service`` through the proxy; without a proxy they change
+        nothing, since the browser already is where the machine is."""
         return _browse(self, url, until=until, until_cookie=until_cookie, timeout=timeout,
-                       headless=headless, executable=executable, strict_version=strict_version)
+                       headless=headless, executable=executable, strict_version=strict_version,
+                       timezone=timezone, geolocation=geolocation, locale=locale,
+                       geo_service=geo_service)
 
     def get(self, url: str, **kw: Any) -> Response:
         return self.request("GET", url, **kw)

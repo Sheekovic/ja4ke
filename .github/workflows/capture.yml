@@ -1,8 +1,14 @@
 # Every week: capture the current Chrome, Firefox and Edge on Linux, macOS and
 # Windows with ja4ke-capture (real windows, not headless) and compare them with
 # the built-in profiles. A difference (a browser update changed its
-# fingerprint) fails the run and opens an issue; the captured profiles are
-# kept as artifacts either way, ready to add to crates/ja4ke-core/profiles.
+# fingerprint) fails the run and opens an issue. Changed and new profiles
+# (a browser/OS the library does not have yet) go into a pull request, added
+# with scripts/add_profile.py; the captured profiles are kept as artifacts
+# either way.
+#
+# Opening the pull request needs Settings > Actions > General > "Allow GitHub
+# Actions to create and approve pull requests"; without it the branch is
+# still pushed and the issue links it.
 name: capture
 
 on:
@@ -61,8 +67,8 @@ jobs:
           if [ -n "${EXE:-}" ]; then exe=(--exe "$EXE"); fi
           run=(python scripts/capture.py ${{ matrix.browser }} "${exe[@]}" --timeout 120
                --compare crates/ja4ke-core/profiles)
-          # QUIC/HTTP3 too for Chromium browsers (needs IPv6 loopback).
-          case "${{ matrix.browser }}" in chrome|edge|brave) run+=(--quic) ;; esac
+          # QUIC/HTTP3 too (Chromium over IPv6 loopback, Firefox over IPv4).
+          run+=(--quic)
           # Linux runners have no display: a virtual one, so the window is real.
           if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run -a "${run[@]}"); fi
           set +e
@@ -71,10 +77,13 @@ jobs:
           set -e
           if [ "$status" = 3 ]; then
             echo "drift=true" >> "$GITHUB_OUTPUT"
+            touch out/propose
             { echo "### ${{ matrix.browser }} on ${{ runner.os }}: fingerprint changed"; echo '```';
               grep -A 200 "difference(s) from" out/*.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           elif [ "$status" != 0 ]; then
             exit "$status"
+          elif grep -q "this is a new one" out/*.log; then
+            touch out/propose   # a browser/OS without a built-in profile yet
           fi
       - uses: actions/upload-artifact@v7
         if: always()
@@ -84,6 +93,50 @@ jobs:
       - name: Fail on drift
         if: steps.capture.outputs.drift == 'true'
         run: exit 1
+
+  propose:
+    needs: capture
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          path: captures
+      - name: Add the new and changed profiles
+        id: add
+        run: |
+          files=()
+          for marker in captures/*/propose; do
+            [ -e "$marker" ] || continue
+            for f in "$(dirname "$marker")"/*.toml; do files+=("$f"); done
+          done
+          if [ ${#files[@]} = 0 ]; then echo "Nothing new."; exit 0; fi
+          python3 scripts/add_profile.py "${files[@]}" | tee added.txt
+          if git diff --quiet && [ -z "$(git status --porcelain crates)" ]; then exit 0; fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Open a pull request
+        if: steps.add.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branch="profiles/capture-$GITHUB_RUN_ID"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add crates/ja4ke-core/profiles crates/ja4ke-core/src/profile.rs
+          git commit -q -m "Profiles from the weekly capture" -m "$(cat added.txt)"
+          git push -q origin "$branch"
+          body="Captured by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID from the real browsers on GitHub's runners:
+
+          $(sed 's/^/- /' added.txt)
+
+          Check each against the run's log, add the browser's notes to the file's header, then close and reopen this pull request so CI runs on it (pull requests opened by Actions start no workflows)."
+          gh pr create --base main --head "$branch" --title "Profiles from the weekly capture" --body "$body" \
+            || echo "::warning::could not open the pull request (see the note at the top of this workflow); the branch $branch is pushed"
 
   report:
     needs: capture
