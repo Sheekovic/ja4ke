@@ -400,6 +400,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("safari-26-ipados", include_str!("../profiles/safari-26-ipados.toml")),
     ("safari-26-macos", include_str!("../profiles/safari-26-macos.toml")),
     ("safari-27-macos", include_str!("../profiles/safari-27-macos.toml")),
+    ("samsung-31-android", include_str!("../profiles/samsung-31-android.toml")),
 ];
 
 /// Names of the profiles compiled into the library.

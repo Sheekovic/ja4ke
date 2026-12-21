@@ -1,0 +1,112 @@
+# Samsung Internet 31.0.0.81 (Chromium 148), Samsung's own arm64 build from
+# Galaxy Store's server, captured in the Android emulator (Google APIs image
+# android-38.0-beta2, ARM translation; GitHub runner) with scripts/capture.py
+# samsung --android-emulator --accept-terms by the capture workflow on
+# 2026-12-21; the address typed into its address bar, as a user does. TCP
+# only: it takes no flags, and Chromium speaks QUIC only to a public root, so
+# this profile has no [quic] section and stays on HTTP/2.
+
+[meta]
+name = "samsung-31-android"
+browser = "samsung"
+version = "31"
+platform = "android"
+user_agent = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/31.0 Chrome/148.0.0.0 Mobile Safari/537.36"
+verified = true
+notes = "TLS, HTTP/2 and headers captured with ja4ke-capture."
+
+[tls]
+cipher_suites = [
+    0x0a0a, 0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030,
+    0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
+]
+extensions = [
+    0x0a0a, 0xff01, 0x000a, 0x0005, 0x000d, 0x0000, 0x0023, 0x44cd,
+    0x0017, 0x0010, 0x001b, 0x002b, 0x0033, 0x002d, 0xfe0d, 0x0012,
+    0x000b, 0x0a0a,
+]
+permute_extensions = true
+supported_groups = [0x0a0a, 0x11ec, 0x001d, 0x0017, 0x0018]
+key_share_groups = [0x0a0a, 0x11ec, 0x001d]
+signature_algorithms = [0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601]
+supported_versions = [0x0a0a, 0x0304, 0x0303]
+alpn = ["h2", "http/1.1"]
+alps_protocols = ["h2"]
+ec_point_formats = [0x00]
+psk_key_exchange_modes = [0x01]
+cert_compression_algorithms = [0x0002]
+delegated_credentials = []
+
+[tls.resumption]
+early_data = false
+drops_session_ticket = false
+extensions = []
+
+[http2]
+settings = [[1, 65536], [2, 0], [4, 6291456], [6, 262144]]
+window_update = 15663105
+pseudo_header_order = [":method", ":authority", ":scheme", ":path"]
+headers_priority = { weight = 256, depends_on = 0, exclusive = true }
+
+[headers]
+navigate = [
+    ["sec-ch-ua", "\"Chromium\";v=\"148\", \"Samsung Browser\";v=\"31.0\", \"Not/A)Brand\";v=\"99\""],
+    ["sec-ch-ua-mobile", "?1"],
+    ["sec-ch-ua-platform", "\"Android\""],
+    ["accept-language", "en-US,en"],
+    ["upgrade-insecure-requests", "1"],
+    ["user-agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/31.0 Chrome/148.0.0.0 Mobile Safari/537.36"],
+    ["accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"],
+    ["sec-fetch-site", "none"],
+    ["sec-fetch-mode", "navigate"],
+    ["sec-fetch-user", "?1"],
+    ["sec-fetch-dest", "document"],
+    ["accept-encoding", "gzip, deflate, br, zstd"],
+    ["priority", "u=0, i"],
+]
+fetch = [
+    ["sec-ch-ua-platform", "\"Android\""],
+    ["user-agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/31.0 Chrome/148.0.0.0 Mobile Safari/537.36"],
+    ["sec-ch-ua", "\"Chromium\";v=\"148\", \"Samsung Browser\";v=\"31.0\", \"Not/A)Brand\";v=\"99\""],
+    ["sec-ch-ua-mobile", "?1"],
+    ["accept", "*/*"],
+    ["sec-fetch-site", "same-origin"],
+    ["sec-fetch-mode", "cors"],
+    ["sec-fetch-dest", "empty"],
+    ["accept-encoding", "gzip, deflate, br, zstd"],
+    ["accept-language", "en-US,en;q=0.9"],
+    ["priority", "u=1, i"],
+]
+navigate_order = [
+    "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "upgrade-insecure-requests",
+    "user-agent", "accept", "sec-fetch-site", "sec-fetch-mode",
+    "sec-fetch-dest", "referer", "accept-encoding", "accept-language",
+    "cookie", "priority",
+]
+fetch_order = [
+    "content-length", "sec-ch-ua-platform", "user-agent", "sec-ch-ua",
+    "content-type", "sec-ch-ua-mobile", "accept", "origin",
+    "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "referer",
+    "accept-encoding", "accept-language", "cookie", "priority",
+]
+
+[websocket]
+alpn = ["http/1.1"]
+drop_extensions = [0x44cd]
+early_data = false
+headers = [
+    ["Host", "{host}"],
+    ["Connection", "Upgrade"],
+    ["Pragma", "no-cache"],
+    ["Cache-Control", "no-cache"],
+    ["User-Agent", "{user-agent}"],
+    ["Upgrade", "websocket"],
+    ["Origin", "{origin}"],
+    ["Sec-WebSocket-Version", "13"],
+    ["Accept-Encoding", "gzip, deflate, br, zstd"],
+    ["Accept-Language", "{accept-language}"],
+    ["Cookie", "{cookie}"],
+    ["Sec-WebSocket-Key", "{key}"],
+    ["Sec-WebSocket-Extensions", "permessage-deflate; client_max_window_bits"],
+    ["Sec-WebSocket-Protocol", "{protocols}"],
+]
