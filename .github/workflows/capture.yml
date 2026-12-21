@@ -106,7 +106,7 @@ jobs:
               apk=$(echo "$xml" | sed -n 's/.*<downloadURI><!\[CDATA\[\(.*\)\]\]><\/downloadURI>.*/\1/p')
               case "$apk" in https://*.samsungapps.com/*) ;; *) echo "unexpected APK URL"; exit 1 ;; esac
               curl -sSfL -o /tmp/sbrowser.apk "$apk"
-              adb install -r /tmp/sbrowser.apk ;;
+              adb install -r --abi arm64-v8a /tmp/sbrowser.apk ;;
             *-firefox-Android)
               # Mozilla's release APK for the emulator's x86_64, from archive.mozilla.org.
               v=$(curl -sSf https://product-details.mozilla.org/1.0/mobile_versions.json \
