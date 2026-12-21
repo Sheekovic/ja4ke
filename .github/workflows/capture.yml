@@ -49,6 +49,9 @@ jobs:
           - { os: ubuntu-24.04, browser: firefox, id: firefox-Android, extra: --android-emulator }
           # Chrome: the newest Google APIs image has the most recent Chrome.
           - { os: ubuntu-24.04, browser: chrome, id: chrome-Android, extra: --android-emulator, image: "android-38.0-beta2;google_apis_ps16k" }
+          # Samsung Internet from Galaxy Store's server (arm64, run through the
+          # image's ARM translation).
+          - { os: ubuntu-24.04, browser: samsung, id: samsung-Android, extra: --android-emulator, image: "android-38.0-beta2;google_apis_ps16k" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -95,6 +98,15 @@ jobs:
           case "$RUNNER_OS-${{ matrix.browser }}-${{ matrix.id }}" in
             *-chrome-Android)
               echo "using the emulator image's Chrome" ;;
+            *-samsung-Android)
+              # Samsung's Galaxy Store download service (no account for a free
+              # app): the URL of Samsung's own signed APK.
+              xml=$(curl -sSf "https://vas.samsungapps.com/stub/stubDownload.as?appId=com.sec.android.app.sbrowser&deviceId=SM-S928B&mcc=310&mnc=260&csc=XAA&sdkVer=35&pd=0&systemId=1608665720954&callerId=com.sec.android.app.samsungapps&abiType=64&extuk=0191d6627f38685f")
+              echo "$xml" | grep -E "versionName|resultMsg"
+              apk=$(echo "$xml" | sed -n 's/.*<downloadURI><!\[CDATA\[\(.*\)\]\]><\/downloadURI>.*/\1/p')
+              case "$apk" in https://*.samsungapps.com/*) ;; *) echo "unexpected APK URL"; exit 1 ;; esac
+              curl -sSfL -o /tmp/sbrowser.apk "$apk"
+              adb install -r /tmp/sbrowser.apk ;;
             *-firefox-Android)
               # Mozilla's release APK for the emulator's x86_64, from archive.mozilla.org.
               v=$(curl -sSf https://product-details.mozilla.org/1.0/mobile_versions.json \

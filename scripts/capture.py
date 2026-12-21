@@ -71,6 +71,7 @@ CANDIDATES = {
         "opera",
     ],
     "safari": ["/Applications/Safari.app/Contents/MacOS/Safari"],
+    "samsung": [],  # Samsung Internet: Android only (--android-emulator)
 }
 
 
@@ -107,7 +108,8 @@ ANDROID = False  # set by --android-emulator
 # 10.0.2.2: the emulator's alias for the host's loopback, where ja4ke-capture
 # listens (TCP and UDP alike).
 ANDROID_HOST = "ja4ke.test"
-ANDROID_PACKAGES = {"chrome": "com.android.chrome", "firefox": "org.mozilla.firefox"}
+ANDROID_PACKAGES = {"chrome": "com.android.chrome", "firefox": "org.mozilla.firefox",
+                    "samsung": "com.sec.android.app.sbrowser"}
 
 
 def platform_name() -> str:
@@ -245,7 +247,7 @@ def main() -> int:
         m = wait_for(log, r"Certificate SHA-256: ([0-9A-F:]+)", 15)
         if not m:
             raise SystemExit("ja4ke-capture did not start:\n" + log.read_text(errors="replace"))
-        url = f"https://{ANDROID_HOST if ANDROID else 'localhost'}:{args.port}/"
+        url = f"https://{ANDROID_HOST if ANDROID and args.browser != 'samsung' else 'localhost'}:{args.port}/"
         prof = work / "browser-profile"
         prof.mkdir()
         if ANDROID:
@@ -278,7 +280,10 @@ def main() -> int:
         shutil.rmtree(work, ignore_errors=True)
     if cap.returncode != 0 or not out.exists():
         return cap.returncode or 1
-    if args.quic:
+    if args.quic and args.browser == "samsung":
+        # It takes no flags, and Chromium speaks QUIC only to a public root.
+        print("samsung: no QUIC capture; the profile stays on TCP", flush=True)
+    elif args.quic:
         code = capture_quic(args, exe, out)
         if code != 0:
             return code
@@ -425,7 +430,21 @@ def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str
     adb("shell", "pm", "clear", package)  # a fresh profile, like a throwaway one on desktop
     # Lets a release build read its command line / config from /data/local/tmp.
     adb("shell", "am", "set-debug-app", "--persistent", package)
-    if browser == "chrome":
+    if browser == "samsung":
+        # No flags: the capture certificate goes into the user's certificate
+        # store (it is for localhost), and adb carries localhost:PORT to the
+        # host over TCP.
+        cert = work / "cert" / "cert.pem"
+        h = subprocess.run(["openssl", "x509", "-subject_hash_old", "-noout", "-in", str(cert)],
+                           check=True, capture_output=True, text=True).stdout.strip()
+        store = "/data/misc/user/0/cacerts-added"
+        adb("push", str(cert), f"/data/local/tmp/{h}.0")
+        adb("shell", "mkdir", "-p", store)
+        adb("shell", "cp", f"/data/local/tmp/{h}.0", f"{store}/{h}.0")
+        adb("shell", "chown", "-R", "system:system", store)
+        adb("shell", "chmod", "644", f"{store}/{h}.0")
+        adb("reverse", f"tcp:{port}", f"tcp:{port}")
+    elif browser == "chrome":
         flags = ["_", "--no-first-run", "--disable-fre", "--no-default-browser-check",
                  "--disable-search-engine-choice-screen",
                  f'--host-resolver-rules="MAP {ANDROID_HOST} 10.0.2.2"']
@@ -489,6 +508,19 @@ def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str
         print("could not type the address (on screen: "
               f"{android_screen_summary()}); opening it through an intent instead", flush=True)
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url, package)
+    if browser == "samsung" and log is not None:
+        # Prompts on its first start (notifications and the like): "Not now".
+        for _ in range(12):
+            if wait_for(log, r"captured the page load", 5):
+                return
+            screen = android_screen()
+            for text in ("Not now", "No thanks", "Skip", "Later", "Deny", "Don’t allow", "Don't allow"):
+                m = re.search(rf'text="{re.escape(text)}"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', screen)
+                if m:
+                    x1, y1, x2, y2 = map(int, m.groups())
+                    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+                    break
+        print(f"samsung: the page did not load (on screen: {android_screen_summary()})", flush=True)
 
 
 def android_screen() -> str:
