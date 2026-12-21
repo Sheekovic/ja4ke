@@ -43,13 +43,12 @@ jobs:
           - { os: windows-latest, browser: firefox, id: firefox-Windows }
           - { os: windows-latest, browser: edge, id: edge-Windows }
           - { os: windows-latest, browser: opera, id: opera-Windows }
-          # Firefox for Android in the emulator (Google APIs image, rootable):
-          # Mozilla's release APK on Android's own networking stack, as the iOS
-          # simulator has iOS's. Not Chrome: the image's Chrome is months old
-          # and only the Play Store updates it.
+          # Android in the emulator (Google APIs image, rootable): the browser's
+          # own networking stack on Android's, as the iOS simulator has iOS's.
+          # Firefox is Mozilla's release APK.
           - { os: ubuntu-24.04, browser: firefox, id: firefox-Android, extra: --android-emulator }
+          # Chrome: the newest Google APIs image has the most recent Chrome.
           - { os: ubuntu-24.04, browser: chrome, id: chrome-Android, extra: --android-emulator, image: "android-38.0-beta2;google_apis_ps16k" }
-          - { os: ubuntu-24.04, browser: chrome, id: chrome-Android37, extra: --android-emulator, image: "android-37.2;google_apis" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -62,7 +61,7 @@ jobs:
       - name: Build ja4ke-capture
         run: cargo build --release -p ja4ke-capture
       - name: Start the Android emulator
-        if: contains(matrix.id, '-Android')
+        if: endsWith(matrix.id, '-Android')
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -94,6 +93,8 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS-${{ matrix.browser }}-${{ matrix.id }}" in
+            *-chrome-Android)
+              echo "using the emulator image's Chrome" ;;
             *-firefox-Android)
               # Mozilla's release APK for the emulator's x86_64, from archive.mozilla.org.
               v=$(curl -sSf https://product-details.mozilla.org/1.0/mobile_versions.json \

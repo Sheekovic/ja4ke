@@ -249,7 +249,7 @@ def main() -> int:
         prof = work / "browser-profile"
         prof.mkdir()
         if ANDROID:
-            open_android(args.browser, url, args.port, work, cert_sha256=m.group(1))
+            open_android(args.browser, url, args.port, work, cert_sha256=m.group(1), log=log)
         elif args.browser == "safari":
             open_safari(work / "cert" / "cert.pem", url)
         elif args.browser == "firefox":
@@ -415,9 +415,11 @@ def android_setup(package: str) -> str:
 
 
 def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str,
-                 spki: str | None = None) -> None:
+                 spki: str | None = None, log: Path | None = None) -> None:
     """Open `url` in the emulator's browser with fresh data. With `spki`
-    (the QUIC run) the browser is sent to HTTP/3 straight away."""
+    (the QUIC run) the browser is sent to HTTP/3 straight away. With `log`
+    (Chrome's first run) the address is typed, as a user would: a link from
+    another app (an intent) is a cross-site navigation to Chrome."""
     package = ANDROID_PACKAGES[browser]
     adb("shell", "am", "force-stop", package)
     adb("shell", "pm", "clear", package)  # a fresh profile, like a throwaway one on desktop
@@ -425,6 +427,7 @@ def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str
     adb("shell", "am", "set-debug-app", "--persistent", package)
     if browser == "chrome":
         flags = ["_", "--no-first-run", "--disable-fre", "--no-default-browser-check",
+                 "--disable-search-engine-choice-screen",
                  f'--host-resolver-rules="MAP {ANDROID_HOST} 10.0.2.2"']
         if spki:
             flags += [f"--origin-to-force-quic-on={ANDROID_HOST}:{port}",
@@ -463,6 +466,18 @@ def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str
         config.write_text(json.dumps({"args": ["-profile", "/data/local/tmp/ja4ke-profile"], "prefs": prefs}))
         adb("push", str(config), f"/data/local/tmp/{package}-geckoview-config.yaml")
         adb("shell", "chmod", "644", f"/data/local/tmp/{package}-geckoview-config.yaml")
+    if browser == "chrome" and log is not None:
+        # Chrome's new tab page, then Ctrl+L, the address and Enter.
+        adb("shell", "am", "start", "-a", "android.intent.action.MAIN", "-c",
+            "android.intent.category.LAUNCHER", package)
+        time.sleep(10)
+        adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_L", check=False)
+        time.sleep(1)
+        adb("shell", "input", "text", url, check=False)
+        adb("shell", "input", "keyevent", "KEYCODE_ENTER", check=False)
+        if wait_for(log, r"captured the page load", 25):
+            return
+        print("the typed address did not open; opening it through an intent instead", flush=True)
     adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url, package)
 
 
