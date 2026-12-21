@@ -80,6 +80,11 @@ struct Args {
     /// The browser's User-Agent. Only needed with --tls-only; otherwise it is captured.
     #[arg(long)]
     user_agent: Option<String>,
+    /// Also write this run's certificate and key here (`DIR/cert.pem`,
+    /// `DIR/key.pem`), so a script can trust it on a throwaway machine (Safari
+    /// has no per-run certificate exception) or serve the same certificate.
+    #[arg(long, value_name = "DIR")]
+    cert_out: Option<PathBuf>,
 }
 
 const MAX_HELLO: usize = 64 * 1024;
@@ -242,6 +247,9 @@ fn clean_headers(headers: &[(String, String)], dropped: &mut Vec<String>) -> Vec
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if let Some(dir) = &args.cert_out {
+        let _ = tls::CERT_OUT.set(dir.clone());
+    }
     if let Some(files) = &args.compare {
         let load = |p: &PathBuf| -> Result<Profile, Box<dyn std::error::Error>> {
             Ok(Profile::from_toml(&std::fs::read_to_string(p)?)?)

@@ -12,6 +12,20 @@ use sha2::{Digest, Sha256};
 
 pub type TlsStream = StreamOwned<ServerConnection, Prefixed>;
 
+/// Where `--cert-out` writes the certificate and key.
+pub static CERT_OUT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Writes `cert.pem` and `key.pem` to the `--cert-out` folder, if one was given.
+pub fn save_cert(cert_pem: &str, key_pem: &str) -> io::Result<()> {
+    if let Some(dir) = CERT_OUT.get() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join("key.pem"), key_pem)?;
+        // Last: a script waiting for cert.pem then finds both.
+        std::fs::write(dir.join("cert.pem"), cert_pem)?;
+    }
+    Ok(())
+}
+
 /// Server config with a new self-signed certificate for `localhost` and `host`,
 /// offering h2. Also returns the certificate's SHA-256 fingerprint
 /// (`AB:CD:...`), which the browser's certificate warning lets you check.
@@ -21,6 +35,7 @@ pub fn server_config(host: &str, allow_0rtt: bool) -> Result<(Arc<ServerConfig>,
         names.push(host.to_string());
     }
     let certified = rcgen::generate_simple_self_signed(names)?;
+    save_cert(&certified.cert.pem(), &certified.signing_key.serialize_pem())?;
     let cert: CertificateDer<'static> = certified.cert.der().clone();
     let fingerprint = Sha256::digest(cert.as_ref())
         .iter()

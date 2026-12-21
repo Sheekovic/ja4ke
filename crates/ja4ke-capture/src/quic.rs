@@ -128,6 +128,7 @@ fn server_crypto(host: &str) -> Result<(rustls::ServerConfig, String, String), B
         names.push(host.to_string());
     }
     let certified = rcgen::generate_simple_self_signed(names)?;
+    crate::tls::save_cert(&certified.cert.pem(), &certified.signing_key.serialize_pem())?;
     use rcgen::PublicKeyData;
     let spki = Sha256::digest(certified.signing_key.subject_public_key_info());
     use base64::Engine;

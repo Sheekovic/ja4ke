@@ -8,6 +8,14 @@ processes it started.
     python scripts/capture.py firefox --exe /usr/bin/firefox --out ff.toml
     python scripts/capture.py edge --compare crates/ja4ke-core/profiles/edge-159-windows.toml
     python scripts/capture.py chrome --quic --out chrome.toml   # adds [quic] (HTTP/3)
+    python scripts/capture.py opera --quic --out opera.toml
+    python scripts/capture.py safari --throwaway-machine --quic --out safari.toml
+    python scripts/capture.py safari --ios-simulator --throwaway-machine --out ios.toml
+
+Safari has no throwaway profile or certificate exception: --throwaway-machine
+trusts the capture certificate system-wide (macOS, needs sudo) or in the iOS
+Simulator, and quits Safari afterwards. Use it only on a disposable machine
+such as a CI runner.
 
 The window is shown (off screen where possible): headless browsers announce
 themselves in the user agent and sec-ch-ua. On a Linux server, run it under
@@ -55,6 +63,13 @@ CANDIDATES = {
         "/Applications/Firefox.app/Contents/MacOS/firefox",
         "firefox",
     ],
+    "opera": [
+        r"C:\Program Files\Opera\launcher.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Opera\launcher.exe"),
+        "/Applications/Opera.app/Contents/MacOS/Opera",
+        "opera",
+    ],
+    "safari": ["/Applications/Safari.app/Contents/MacOS/Safari"],
 }
 
 
@@ -70,7 +85,10 @@ def find_exe(browser: str, given: str | None) -> str:
 
 def browser_version(exe: str) -> str:
     """Full version, e.g. 159.0.8154.112."""
-    if WIN:
+    if exe.endswith("/Safari"):
+        out = subprocess.run(["defaults", "read", str(Path(exe).parent.parent / "Info"),
+                              "CFBundleShortVersionString"], capture_output=True, text=True).stdout
+    elif WIN:
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command", f"(Get-Item '{exe}').VersionInfo.ProductVersion"],
             capture_output=True, text=True,
@@ -81,8 +99,11 @@ def browser_version(exe: str) -> str:
     return m.group(1) if m else "unknown"
 
 
+IOS = False  # set by --ios-simulator
+
+
 def platform_name() -> str:
-    return "windows" if WIN else "macos" if MAC else "linux"
+    return "ios" if IOS else "windows" if WIN else "macos" if MAC else "linux"
 
 
 def capture_bin(given: str | None) -> str:
@@ -160,18 +181,31 @@ def main() -> int:
                     help="profile to compare the capture with (drift check); a folder: the "
                          "newest <browser>-<version>-<platform>.toml in it")
     ap.add_argument("--quic", action="store_true",
-                    help="Chromium browsers and Firefox: also capture QUIC and HTTP/3 (a second run, "
-                         "forced onto HTTP/3 over udp/[::1]:PORT, Firefox udp/127.0.0.1:PORT) into "
-                         "the profile's [quic] section")
+                    help="also capture QUIC and HTTP/3 (a second run, forced onto HTTP/3 over "
+                         "udp/[::1]:PORT, Firefox udp/127.0.0.1:PORT; Safari moved there by Alt-Svc) "
+                         "into the profile's [quic] section")
     ap.add_argument("--headless", action="store_true",
                     help="headless browser: TLS, HTTP/2 and header order are right, but the "
                          "user agent and sec-ch-ua say Headless")
+    ap.add_argument("--ios-simulator", action="store_true",
+                    help="Safari: capture Safari in the newest iPhone simulator (Xcode) instead")
+    ap.add_argument("--throwaway-machine", action="store_true",
+                    help="Safari: allowed to trust the capture certificate system-wide and to quit "
+                         "Safari (it has no throwaway profile). Only on a disposable machine.")
     args = ap.parse_args()
 
-    if args.quic and args.browser == "safari":
-        raise SystemExit("--quic: not for Safari yet (it cannot be forced onto HTTP/3 from the command line)")
-    exe = find_exe(args.browser, args.exe)
-    version = browser_version(exe)
+    global IOS
+    IOS = args.ios_simulator
+    if args.browser == "safari" and not args.throwaway_machine:
+        raise SystemExit("safari: pass --throwaway-machine (it trusts the capture certificate "
+                         "system-wide and quits Safari; only on a disposable machine)")
+    if IOS and args.browser != "safari":
+        raise SystemExit("--ios-simulator: only for safari")
+    if IOS:
+        exe, version = "ios-simulator", ios_simulator()[1]
+    else:
+        exe = find_exe(args.browser, args.exe)
+        version = browser_version(exe)
     major = version.split(".")[0]
     name = args.name or f"{args.browser}-{major}-{platform_name()}"
     work = Path(tempfile.mkdtemp(prefix=f"ja4ke-{name}-"))
@@ -180,7 +214,8 @@ def main() -> int:
     print(f"{args.browser} {version} ({exe}) -> {out}", flush=True)
 
     cap_cmd = [capture_bin(args.capture_bin), "--listen", f"127.0.0.1:{args.port}", "--name", name,
-               "--browser", args.browser, "--version", major, "--platform", platform_name(), "--out", str(out)]
+               "--browser", args.browser, "--version", major, "--platform", platform_name(), "--out", str(out),
+               "--cert-out", str(work / "cert")]
     with open(log, "w") as log_file:
         cap = start(cap_cmd, stderr=log_file, stdout=log_file)
     browser = None
@@ -191,11 +226,14 @@ def main() -> int:
         url = f"https://localhost:{args.port}/"
         prof = work / "browser-profile"
         prof.mkdir()
-        if args.browser == "firefox":
+        if args.browser == "safari":
+            open_safari(work / "cert" / "cert.pem", url)
+        elif args.browser == "firefox":
             cmd = firefox_command(exe, prof, args.port, m.group(1), args.headless, url)
         else:
             cmd = [exe, *chromium_flags(prof, args.headless), "--ignore-certificate-errors", url]
-        browser = start(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if args.browser != "safari":
+            browser = start(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             cap.wait(args.timeout)
         except subprocess.TimeoutExpired:
@@ -204,6 +242,8 @@ def main() -> int:
         if browser:
             stop(browser)
             stop_by_folder(work / "browser-profile")
+        if args.browser == "safari":
+            quit_safari()
         stop(cap)
         time.sleep(1)  # let the browser release its files
         shutil.rmtree(work / "browser-profile", ignore_errors=True)
@@ -265,9 +305,11 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
     work = Path(tempfile.mkdtemp(prefix="ja4ke-quic-"))
     log = work / "capture.log"
     firefox = args.browser == "firefox"
+    safari = args.browser == "safari"
     host = "127.0.0.1" if firefox else "[::1]"
     cmd = [capture_bin(args.capture_bin), "--quic", "--listen", f"{host}:{args.port}",
-           "--wait", str(int(args.timeout)), "--out", str(out)]
+           "--wait", str(int(args.timeout)), "--out", str(out), "--cert-out", str(work / "cert")]
+    alt_svc = None
     with open(log, "w") as log_file:
         cap = start(cmd, stderr=log_file, stdout=log_file)
     browser = None
@@ -278,7 +320,13 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
         prof = work / "browser-profile"
         prof.mkdir()
         url = f"https://localhost:{args.port}/"
-        if firefox:
+        if safari:
+            # No switch forces Safari onto HTTP/3: a TCP server on the same
+            # port announces it (Alt-Svc) and reloads the page until Safari
+            # takes it.
+            alt_svc = AltSvcServer(work / "cert", args.port)
+            open_safari(work / "cert" / "cert.pem", url)
+        elif firefox:
             sha256 = ":".join(f"{b:02X}" for b in hashlib.sha256(base64.b64decode(m.group(2))).digest())
             cmd = firefox_command(exe, prof, args.port, sha256, args.headless, url, [
                 # HTTP/3 straight away for this origin (a test pref), on loopback,
@@ -292,7 +340,8 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
             cmd = [exe, *chromium_flags(prof, args.headless),
                    f"--origin-to-force-quic-on=localhost:{args.port}",
                    f"--ignore-certificate-errors-spki-list={m.group(1)}", url]
-        browser = start(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not safari:
+            browser = start(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             cap.wait(args.timeout + 15)
         except subprocess.TimeoutExpired:
@@ -301,12 +350,109 @@ def capture_quic(args: argparse.Namespace, exe: str, out: Path) -> int:
         if browser:
             stop(browser)
             stop_by_folder(work / "browser-profile")
+        if safari:
+            quit_safari()
+        if alt_svc:
+            alt_svc.close()
         stop(cap)
         time.sleep(1)
         shutil.rmtree(work / "browser-profile", ignore_errors=True)
     print(log.read_text(errors="replace"))
     shutil.rmtree(work, ignore_errors=True)
     return cap.returncode or 0
+
+
+def ios_simulator() -> tuple[str, str]:
+    """The newest available iPhone simulator: (udid, iOS version)."""
+    import json
+
+    data = json.loads(subprocess.run(["xcrun", "simctl", "list", "devices", "available", "-j"],
+                                     capture_output=True, text=True, check=True).stdout)
+    best = None
+    for runtime, devices in data["devices"].items():
+        m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+        if not m:
+            continue
+        v = (int(m.group(1)), int(m.group(2)))
+        for d in devices:
+            if d["name"].startswith("iPhone") and (best is None or v > best[0]):
+                best = (v, d["udid"])
+    if best is None:
+        raise SystemExit("no iPhone simulator; install one with Xcode")
+    return best[1], f"{best[0][0]}.{best[0][1]}"
+
+
+def open_safari(cert: Path, url: str) -> None:
+    """Trusts this run's certificate (macOS system keychain, or the
+    simulator's) and opens `url` in Safari. Only with --throwaway-machine."""
+    for _ in range(100):
+        if cert.exists():
+            break
+        time.sleep(0.1)
+    if IOS:
+        udid = ios_simulator()[0]
+        subprocess.run(["xcrun", "simctl", "boot", udid], capture_output=True)
+        subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], capture_output=True, check=True)
+        subprocess.run(["xcrun", "simctl", "keychain", udid, "add-root-cert", str(cert)], check=True)
+        subprocess.run(["xcrun", "simctl", "openurl", udid, url], check=True)
+    else:
+        subprocess.run(["sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k",
+                        "/Library/Keychains/System.keychain", str(cert)], check=True)
+        subprocess.run(["open", "-a", "Safari", url], check=True)
+
+
+def quit_safari() -> None:
+    if IOS:
+        subprocess.run(["xcrun", "simctl", "terminate", ios_simulator()[0], "com.apple.mobilesafari"],
+                       capture_output=True)
+    else:
+        subprocess.run(["osascript", "-e", 'tell application "Safari" to quit'], capture_output=True)
+
+
+class AltSvcServer:
+    """HTTPS over TCP on [::1]:PORT with the QUIC capture's certificate:
+    every page announces HTTP/3 on the same port and reloads itself, each
+    time on a new connection, until the browser moves to HTTP/3."""
+
+    def __init__(self, cert_dir: Path, port: int) -> None:
+        import http.server
+        import socket
+        import ssl
+        import threading
+
+        for _ in range(100):
+            if (cert_dir / "cert.pem").exists():
+                break
+            time.sleep(0.1)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                body = b"<!doctype html><p>Waiting for HTTP/3...<script>setTimeout(()=>location.reload(),1000)</script>"
+                self.send_response(200)
+                self.send_header("Alt-Svc", f'h3=":{port}"; ma=86400')
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a: object) -> None:
+                pass
+
+        class Server(http.server.ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert_dir / "cert.pem", cert_dir / "key.pem")
+        ctx.set_alpn_protocols(["http/1.1"])
+        self.server = Server(("::1", port), Handler)
+        self.server.socket = ctx.wrap_socket(self.server.socket, server_side=True)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
 
 
 def newest_profile(folder: Path, browser: str, platform: str) -> Path | None:

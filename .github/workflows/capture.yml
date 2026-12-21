@@ -15,6 +15,11 @@ on:
   schedule:
     - cron: "17 5 * * 1" # Mondays 05:17 UTC
   workflow_dispatch:
+    inputs:
+      open_pr:
+        description: Open a pull request with new and changed profiles
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -25,13 +30,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, browser: chrome }
-          - { os: ubuntu-24.04, browser: firefox }
-          - { os: macos-15, browser: chrome }
-          - { os: macos-15, browser: firefox }
-          - { os: windows-latest, browser: chrome }
-          - { os: windows-latest, browser: firefox }
-          - { os: windows-latest, browser: edge }
+          - { os: ubuntu-24.04, browser: chrome, id: chrome-Linux }
+          - { os: ubuntu-24.04, browser: firefox, id: firefox-Linux }
+          - { os: macos-15, browser: chrome, id: chrome-macOS }
+          - { os: macos-15, browser: firefox, id: firefox-macOS }
+          # Safari has no throwaway profile: the runner is the throwaway machine.
+          - { os: macos-15, browser: safari, id: safari-macOS, extra: --throwaway-machine }
+          - { os: macos-15, browser: safari, id: safari-iOS, extra: --throwaway-machine --ios-simulator }
+          - { os: windows-latest, browser: chrome, id: chrome-Windows }
+          - { os: windows-latest, browser: firefox, id: firefox-Windows }
+          - { os: windows-latest, browser: edge, id: edge-Windows }
+          - { os: windows-latest, browser: opera, id: opera-Windows }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -56,6 +65,11 @@ jobs:
               echo "EXE=/opt/firefox/firefox" >> "$GITHUB_ENV" ;;
             macOS-chrome) brew install --cask --force google-chrome ;;
             macOS-firefox) brew install --cask --force firefox ;;
+            Windows-opera)
+              # Opera's own installer, from opera.com.
+              curl -sSL -o "$RUNNER_TEMP/opera.exe" "https://net.geo.opera.com/opera/stable/windows"
+              "$RUNNER_TEMP/opera.exe" --silent --allusers=1 --launchopera=0 --setdefaultbrowser=0
+              for i in $(seq 60); do [ -e "/c/Program Files/Opera/launcher.exe" ] && break; sleep 5; done ;;
             *) echo "using the runner's ${{ matrix.browser }} (kept current by the image)" ;;
           esac
       - name: Capture and compare with the newest built-in profile
@@ -65,20 +79,20 @@ jobs:
           mkdir -p out
           exe=()
           if [ -n "${EXE:-}" ]; then exe=(--exe "$EXE"); fi
-          run=(python scripts/capture.py ${{ matrix.browser }} "${exe[@]}" --timeout 120
+          run=(python scripts/capture.py ${{ matrix.browser }} "${exe[@]}" ${{ matrix.extra }} --timeout 120
                --compare crates/ja4ke-core/profiles)
           # QUIC/HTTP3 too (Chromium over IPv6 loopback, Firefox over IPv4).
           run+=(--quic)
           # Linux runners have no display: a virtual one, so the window is real.
           if [ "$RUNNER_OS" = Linux ]; then run=(xvfb-run -a "${run[@]}"); fi
           set +e
-          "${run[@]}" --out "out/${{ matrix.browser }}-${{ runner.os }}.toml" 2>&1 | tee out/${{ matrix.browser }}-${{ runner.os }}.log
+          "${run[@]}" --out "out/${{ matrix.id }}.toml" 2>&1 | tee out/${{ matrix.id }}.log
           status=${PIPESTATUS[0]}
           set -e
           if [ "$status" = 3 ]; then
             echo "drift=true" >> "$GITHUB_OUTPUT"
             touch out/propose
-            { echo "### ${{ matrix.browser }} on ${{ runner.os }}: fingerprint changed"; echo '```';
+            { echo "### ${{ matrix.id }}: fingerprint changed"; echo '```';
               grep -A 200 "difference(s) from" out/*.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           elif [ "$status" != 0 ]; then
             exit "$status"
@@ -88,7 +102,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: capture-${{ matrix.browser }}-${{ runner.os }}
+          name: capture-${{ matrix.id }}
           path: out
       - name: Fail on drift
         if: steps.capture.outputs.drift == 'true'
@@ -96,7 +110,7 @@ jobs:
 
   propose:
     needs: capture
-    if: always() && github.ref == 'refs/heads/main'
+    if: always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.open_pr)
     runs-on: ubuntu-latest
     permissions:
       contents: write
