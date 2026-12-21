@@ -849,7 +849,10 @@ fn quic_profile(
     // fixed order; Chrome sends the chosen version and GREASE, shuffled.
     let fixed_version_order = params(hello).iter().any(|(id, v)| *id == 0x11 && v.len() > 12);
     let dcid_lens: Vec<usize> = cap.connections.iter().map(|c| c.dcid_len).collect();
-    let random_dcid_len = dcid_lens.iter().any(|&l| l != dcid_lens[0]);
+    // Lengths that differ, or neqo (the stack with SNI slicing), which picks
+    // max(8, 5 + (b & b >> 4)) for a random byte b: 8 most of the time, so a
+    // short capture can see 8 every time.
+    let random_dcid_len = dcid_lens.iter().any(|&l| l != dcid_lens[0]) || sni_slicing;
     let grease_frame = cap.control_frames.iter().find(|(t, _)| is_reserved_h3(*t));
     // Firefox draws N from 57 bits (ids near 2^62); Chrome from 32.
     let grease_frame_n_bits = match grease_frame {

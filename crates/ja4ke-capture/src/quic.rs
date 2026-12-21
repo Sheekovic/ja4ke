@@ -59,14 +59,20 @@ pub struct QuicCapture {
     pub connections: Vec<QuicConnection>,
     /// Unidirectional stream types the browser opened, in order.
     pub uni_streams: Vec<u64>,
-    /// SETTINGS of the first connection, in order.
+    /// SETTINGS of the recorded connection (see `control_conn`), in order.
     pub settings: Vec<(u64, u64)>,
     /// Frames on the control stream, in order: (type, payload).
     pub control_frames: Vec<(u64, Vec<u8>)>,
-    /// PRIORITY_UPDATE payloads from the later connections' control streams:
-    /// when the first connection carried no request (it timed out, say), the
-    /// browser's priorities show up only there.
+    /// PRIORITY_UPDATE payloads from the other connections' control streams:
+    /// when the recorded connection carried no request (it timed out, say),
+    /// the browser's priorities show up only there.
     pub later_priority_updates: Vec<Vec<u8>>,
+    /// The connection whose control stream is recorded: the first one to
+    /// open a control stream (a browser may open a connection it never uses,
+    /// as Safari does).
+    control_conn: Option<usize>,
+    /// Unidirectional stream types per connection, until one is recorded.
+    uni_by_conn: std::collections::HashMap<usize, Vec<u64>>,
     pub requests: Vec<H3Request>,
     pub alpn: Option<String>,
 }
@@ -223,7 +229,7 @@ async fn serve_request(
     }
 }
 
-async fn read_uni(mut recv: quinn::RecvStream, out: Arc<Mutex<QuicCapture>>, first_conn: bool) {
+async fn read_uni(mut recv: quinn::RecvStream, out: Arc<Mutex<QuicCapture>>, conn_id: usize) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let ty = loop {
@@ -237,21 +243,28 @@ async fn read_uni(mut recv: quinn::RecvStream, out: Arc<Mutex<QuicCapture>>, fir
             _ => return,
         }
     };
-    if first_conn {
-        out.lock().unwrap().uni_streams.push(ty);
+    {
+        let mut o = out.lock().unwrap();
+        o.uni_by_conn.entry(conn_id).or_default().push(ty);
+        if ty == 0x00 && o.control_conn.is_none() {
+            o.control_conn = Some(conn_id);
+            o.uni_streams = o.uni_by_conn[&conn_id].clone();
+        } else if o.control_conn == Some(conn_id) {
+            o.uni_streams.push(ty);
+        }
     }
     if ty != 0x00 {
         while let Ok(Some(_)) = recv.read(&mut chunk).await {}
         return;
     }
     while let Some((t, payload)) = read_frame(&mut recv, &mut buf).await {
-        if !first_conn {
+        let mut o = out.lock().unwrap();
+        if o.control_conn != Some(conn_id) {
             if t == 0xf0700 {
-                out.lock().unwrap().later_priority_updates.push(payload);
+                o.later_priority_updates.push(payload);
             }
             continue;
         }
-        let mut o = out.lock().unwrap();
         o.control_frames.push((t, payload.clone()));
         if t == 0x04 && o.settings.is_empty() {
             let mut pos = 0;
@@ -296,7 +309,7 @@ async fn serve_connection(
         let out = out.clone();
         tokio::spawn(async move {
             while let Ok(r) = conn.accept_uni().await {
-                tokio::spawn(read_uni(r, out.clone(), first_conn));
+                tokio::spawn(read_uni(r, out.clone(), conn.stable_id()));
             }
         })
     };

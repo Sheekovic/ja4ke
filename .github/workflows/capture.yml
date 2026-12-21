@@ -70,8 +70,11 @@ jobs:
             Windows-opera)
               # Opera's installer from opera.com, through Chocolatey.
               choco install opera -y --no-progress
-              exe=$(ls "/c/Program Files/Opera/launcher.exe" "$LOCALAPPDATA/Programs/Opera/launcher.exe" 2>/dev/null | head -1)
-              [ -n "$exe" ] || { echo "Opera's launcher.exe not found"; exit 1; }
+              exe=
+              for c in "/c/Program Files/Opera/launcher.exe" "$LOCALAPPDATA/Programs/Opera/launcher.exe"; do
+                if [ -e "$c" ]; then exe=$c; break; fi
+              done
+              [ -n "$exe" ] || { echo "Opera's launcher.exe not found"; ls "/c/Program Files/Opera" || true; exit 1; }
               echo "EXE=$(cygpath -w "$exe")" >> "$GITHUB_ENV" ;;
             *) echo "using the runner's ${{ matrix.browser }} (kept current by the image)" ;;
           esac

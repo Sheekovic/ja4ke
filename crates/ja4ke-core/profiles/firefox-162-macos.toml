@@ -115,6 +115,7 @@ headers = [
 [quic]
 version = 1
 dcid_len = 8
+random_dcid_len = true
 scid_len = 3
 initial_size = 1252
 chaos_protection = false
