@@ -503,7 +503,10 @@ def open_android(browser: str, url: str, port: int, work: Path, cert_sha256: str
             if box:
                 break
             if browser == "samsung" and ACCEPT_TERMS:
-                android_tap_id(f"{package}:id/help_intro_vi_continue_button")
+                # The terms screen, then the intro screens (sync and the
+                # like): Continue, Next. Nothing is signed in to.
+                android_tap_id(f"{package}:id/help_intro_vi_continue_button") \
+                    or android_tap_id(f"{package}:id/intro_next_button")
             android_dismiss()  # a first-run prompt in the way
         if box:
             adb("shell", "input", "tap", str(box[0]), str(box[1]))
